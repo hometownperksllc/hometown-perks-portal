@@ -87,7 +87,12 @@ export default function LoginPage() {
           </form>
 
           <div className="mt-6 text-center text-sm text-white/50">
-            Need access? Contact Hometown Perks to activate your merchant account.
+            <a href="/forgot-password" className="block text-blue-300 hover:text-blue-200">
+              Set up or reset your password
+            </a>
+            <a href="/signup" className="mt-3 block text-blue-300 hover:text-blue-200">
+              Create Merchant Account
+            </a>
           </div>
 
           <div className="mt-8 border-t border-white/10 pt-6 text-center">

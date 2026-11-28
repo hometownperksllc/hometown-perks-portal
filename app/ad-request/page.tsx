@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, type FormEvent } from "react";
 import { createClient } from "@supabase/supabase-js";
 
 const supabase = createClient(
@@ -26,7 +26,7 @@ export default function AdRequestPage() {
       const { data } = await supabase
         .from("merchants")
         .select("business_name")
-        .eq("email", session.user.email)
+        .eq("user_id", session.user.id)
         .single();
 
       if (data?.business_name) {
@@ -37,7 +37,7 @@ export default function AdRequestPage() {
     loadMerchant();
   }, []);
 
-  async function submitRequest(e: any) {
+  async function submitRequest(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
 
     setLoading(true);
@@ -53,28 +53,27 @@ export default function AdRequestPage() {
       return;
     }
 
-    let uploadedFiles: string[] = [];
+    const uploadedFiles: string[] = [];
 
     if (files && files.length > 0) {
       for (const file of Array.from(files)) {
-        const fileName = `${Date.now()}-${file.name}`;
+        const fileName = `${session.user.id}/${crypto.randomUUID()}-${file.name.replace(/[^a-zA-Z0-9.-]/g, "_")}`;
 
         const { error: uploadError } = await supabase.storage
-          .from("ad-uploads")
+          .from("ad-request-files")
           .upload(fileName, file);
 
-        if (!uploadError) {
-          uploadedFiles.push(fileName);
-        }
+        if (uploadError) { setStatus('Unable to upload your file. Use a JPG, PNG, WebP or PDF under 10 MB.'); setLoading(false); return; }
+        uploadedFiles.push(fileName);
       }
     }
 
     const { error } = await supabase.from("ad_requests").insert([
       {
         business_name: businessName,
-        notes: notes,
-        email: session.user.email,
-        status: "Submitted",
+        user_id: session.user.id,
+        promotion_details: notes,
+        request_month: new Date().toISOString().slice(0, 7),
         uploaded_files: uploadedFiles,
       },
     ]);
@@ -171,7 +170,7 @@ export default function AdRequestPage() {
           </div>
 
 <div>
-  <label style={labelStyle}>Upload Images or Videos</label>
+  <label style={labelStyle}>Upload Images or PDFs</label>
 
   <label
     htmlFor="file-upload"
@@ -199,7 +198,7 @@ export default function AdRequestPage() {
     id="file-upload"
     type="file"
     multiple
-    accept=".jpg,.jpeg,.png,.gif,.bmp,.mp4"
+    accept=".jpg,.jpeg,.png,.webp,.pdf"
 onChange={(e) => {
   const selectedFiles = e.target.files;
 
@@ -208,17 +207,16 @@ onChange={(e) => {
   const allowedTypes = [
     "image/jpeg",
     "image/png",
-    "image/gif",
-    "image/bmp",
-    "video/mp4",
+    "image/webp",
+    "application/pdf",
   ];
 
   const validFiles = Array.from(selectedFiles).filter((file) =>
-    allowedTypes.includes(file.type)
+    allowedTypes.includes(file.type) && file.size > 0 && file.size <= 10 * 1024 * 1024
   );
 
   if (validFiles.length !== selectedFiles.length) {
-    alert("Only JPG, PNG, GIF, BMP images and MP4 videos are allowed.");
+    alert("Choose JPG, PNG, WebP or PDF files, each no larger than 10 MB.");
   }
 
   const dataTransfer = new DataTransfer();
@@ -274,7 +272,7 @@ onChange={(e) => {
       lineHeight: 1.5,
     }}
   >
-    Supported files: JPG, PNG, GIF, BMP images and MP4 videos.
+    Supported files: JPG, PNG, WebP and PDF, up to 10 MB per file.
     Multiple uploads are allowed.
   </p>
 </div>
