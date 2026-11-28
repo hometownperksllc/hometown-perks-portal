@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { supabase } from "@/lib/supabase";
+import { getSupabase } from "@/lib/supabase";
 
 export default function EditConnectPlatePage() {
   const [loading, setLoading] = useState(true);
@@ -20,9 +20,9 @@ export default function EditConnectPlatePage() {
 
   useEffect(() => {
     async function loadData() {
-      const { data: { user } } = await supabase.auth.getUser();
+      const { data: { user } } = await getSupabase().auth.getUser();
       if (!user) { window.location.assign('/login'); return; }
-      const { data } = await supabase
+      const { data } = await getSupabase()
         .from("connect_plate_setups")
         .select("*")
         .eq('user_id', user.id)
@@ -42,7 +42,7 @@ export default function EditConnectPlatePage() {
   }, []);
 
   async function handleSave() {
-    const { data: { session } } = await supabase.auth.getSession();
+    const { data: { session } } = await getSupabase().auth.getSession();
     if (!session) { window.location.assign('/login'); return; }
     const response = await fetch("/api/update-connect-plate", {
       method: "POST",

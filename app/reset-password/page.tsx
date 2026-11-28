@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
-import { supabase } from "@/lib/supabase";
+import { getSupabase } from "@/lib/supabase";
 
 export default function ResetPasswordPage() {
   const [ready, setReady] = useState(false);
@@ -14,11 +14,11 @@ export default function ResetPasswordPage() {
 
   useEffect(()=>{
     let active=true;
-    const {data:{subscription}}=supabase.auth.onAuthStateChange(event=>{
+    const {data:{subscription}}=getSupabase().auth.onAuthStateChange(event=>{
       if(active&&event==="PASSWORD_RECOVERY") {setReady(true);setChecking(false);}
     });
     // getUser waits for the SDK to exchange the recovery link and verifies the session.
-    supabase.auth.getUser().then(({data,error})=>{
+    getSupabase().auth.getUser().then(({data,error})=>{
       if(active) {setReady(Boolean(!error&&data.user));setChecking(false);}
     }).catch(()=>{if(active) {setReady(false);setChecking(false);}});
     return ()=>{active=false;subscription.unsubscribe();};
@@ -31,10 +31,10 @@ export default function ResetPasswordPage() {
     if(password!==confirmation) {setMessage("The passwords do not match.");return;}
     setBusy(true);setMessage("");
     try {
-      const {error}=await supabase.auth.updateUser({password});
+      const {error}=await getSupabase().auth.updateUser({password});
       if(error) {setMessage("Unable to save this password. Try a stronger password or request a fresh setup link.");return;}
       setPassword("");setConfirmation("");setComplete(true);setReady(false);
-      await supabase.auth.signOut({scope:"local"});
+      await getSupabase().auth.signOut({scope:"local"});
     } catch {setMessage("Unable to save your password. Please try again.");}
     finally {setBusy(false);}
   }

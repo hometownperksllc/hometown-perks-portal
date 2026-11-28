@@ -32,7 +32,6 @@ revoke all on public.portal_admin_users from anon,authenticated;
 grant select on public.portal_admin_users to authenticated;
 grant all on public.portal_admin_users to service_role;
 create policy "Read own admin membership" on public.portal_admin_users for select to authenticated using((select auth.uid())=user_id);
-insert into public.portal_admin_users(user_id) select id from auth.users where lower(email)='info@hometownperksusa.com';
 create policy "Admin read merchants" on public.merchants for select to authenticated using(exists(select 1 from public.portal_admin_users a where a.user_id=(select auth.uid())));
 create policy "Admin read plates" on public.connect_plate_setups for select to authenticated using(exists(select 1 from public.portal_admin_users a where a.user_id=(select auth.uid())));
 create policy "Admin read ad requests" on public.ad_requests for select to authenticated using(exists(select 1 from public.portal_admin_users a where a.user_id=(select auth.uid())));

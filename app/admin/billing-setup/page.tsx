@@ -1,9 +1,9 @@
 'use client';
 import {useEffect,useState} from 'react';
-import {supabase} from '@/lib/supabase';
+import {getSupabase} from '@/lib/supabase';
 type Setup={planVariationId:string|null;planValid:boolean;planConfigured:boolean;webhookReady:boolean;enrollmentEnabled:boolean;recurringEnabled:boolean;checkedAt:string};
 async function call(prepare=false):Promise<Setup>{
- const {data:{session}}=await supabase.auth.getSession();if(!session)throw Error('Sign in with your Hometown Perks owner account.');
+ const {data:{session}}=await getSupabase().auth.getSession();if(!session)throw Error('Sign in with your Hometown Perks owner account.');
  const response=await fetch('/api/admin/billing-setup',{method:prepare?'POST':'GET',headers:{Authorization:`Bearer ${session.access_token}`,...(prepare?{'Content-Type':'application/json'}:{})},...(prepare?{body:JSON.stringify({action:'prepare'})}:{})});
  const result=await response.json();if(!response.ok)throw Error(result.error??'Configuration unavailable.');return result;
 }

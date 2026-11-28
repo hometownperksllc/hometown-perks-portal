@@ -35,6 +35,8 @@ export default async function BusinessPage({
     <main style={pageStyle}>
       <div style={cardStyle}>
         {business.logo_url && (
+          // Logos are merchant-provided URLs with no fixed image host.
+          // eslint-disable-next-line @next/next/no-img-element
           <img
             src={business.logo_url}
             alt={`${business.business_display_name} logo`}

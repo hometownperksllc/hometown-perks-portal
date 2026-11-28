@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
-import { supabase } from "@/lib/supabase";
+import { getSupabase } from "@/lib/supabase";
 
 export default function ForgotPasswordPage() {
   const [email, setEmail] = useState("");
@@ -14,7 +14,7 @@ export default function ForgotPasswordPage() {
     setBusy(true);
     setMessage("");
     try {
-      const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+      const { error } = await getSupabase().auth.resetPasswordForEmail(email.trim(), {
         redirectTo: `${window.location.origin}/reset-password`,
       });
       setMessage(error ? "Unable to send the setup email. Please wait a minute and try again, or contact info@hometownperksusa.com." : "If this email has an account, a password setup link has been sent. Check your inbox and spam folder. Open the link and choose your own password.");

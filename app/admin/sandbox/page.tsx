@@ -1,9 +1,9 @@
 'use client';
 import {useEffect,useState} from 'react';
-import {supabase} from '@/lib/supabase';
+import {getSupabase} from '@/lib/supabase';
 type Run={id:string;stage:string;live_date:string;renewal_start_date:string;payment_status?:string;refund_status?:string;subscription_status?:string;webhook_payment_seen_at?:string;webhook_refund_seen_at?:string;last_error_code?:string;card_removed?:boolean;cancellation_scheduled?:boolean;cancellation_date?:string;provider_checked_at?:string;provider_check_error?:boolean};
 async function call(runId?:string){
- const {data:{session}}=await supabase.auth.getSession();if(!session)throw Error('Sign in with your Hometown Perks owner account.');
+ const {data:{session}}=await getSupabase().auth.getSession();if(!session)throw Error('Sign in with your Hometown Perks owner account.');
  const r=await fetch('/api/admin/sandbox-test',{method:runId?'POST':'GET',headers:{Authorization:`Bearer ${session.access_token}`,...(runId?{'Content-Type':'application/json'}:{})},...(runId?{body:JSON.stringify({runId})}:{})});const d=await r.json();if(!r.ok)throw Error(`${d.error}${d.stage?` Stage: ${d.stage}.`:''}`);return d;
 }
 export default function SandboxPage(){

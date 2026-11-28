@@ -1,6 +1,6 @@
 'use client';
 import {useEffect,useState,type FormEvent} from 'react';
-import {supabase} from '@/lib/supabase';
+import {getSupabase} from '@/lib/supabase';
 type Merchant={id:string;business_name:string;contact_name:string;email:string;phone:string;onboarding_status:string};
 type Enrollment={id:string;user_id:string;merchant_id:string;status:string;amount_cents:number;square_environment:string};
 type Host={id:string;display_name:string;legal_name?:string;address?:string;signed_at?:string;installed_at?:string;active:boolean};
@@ -8,7 +8,7 @@ type Ad={id:string;user_id:string;promotion_title?:string;status:string;merchant
 type Billing={enrollment_id:string;card_last_four?:string;consent_at?:string;cancellation_requested_at?:string;renewal_start_date?:string};
 type Overview={merchants:Merchant[];enrollments:Enrollment[];enrollmentOpen:boolean;recurringEnabled:boolean;hosts:Host[];ads:Ad[];billing:Billing[]};
 async function ownerRequest(url:string,body?:unknown){
- const {data:{session}}=await supabase.auth.getSession();if(!session)throw Error('Sign in with your Hometown Perks owner account.');
+ const {data:{session}}=await getSupabase().auth.getSession();if(!session)throw Error('Sign in with your Hometown Perks owner account.');
  const response=await fetch(url,{method:body?'POST':'GET',headers:{Authorization:`Bearer ${session.access_token}`,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
  const result=await response.json();if(!response.ok)throw Error(result.error??'Unable to complete request.');return result;
 }
@@ -20,7 +20,7 @@ export default function AdminPage(){
   const fields=new FormData(event.currentTarget),file=fields.get('agreement');
   if(!(file instanceof File) || !file.size)throw Error('Select the signed host agreement.');
   const signedPath=`${id}/${crypto.randomUUID()}-${file.name.replace(/[^a-zA-Z0-9.-]/g,'_')}`;
-  const {error}=await supabase.storage.from('host-agreements').upload(signedPath,file);
+  const {error}=await getSupabase().storage.from('host-agreements').upload(signedPath,file);
   if(error)throw Error('Unable to upload agreement. Use a PDF, JPG or PNG under 10 MB.');
   await ownerRequest('/api/admin/hosts',{id,legalName:fields.get('legalName'),address:fields.get('address'),signedPath,confirmSigned:fields.get('confirmSigned')==='on',confirmInstalled:fields.get('confirmInstalled')==='on'});
   await refresh();setMessage('Signed host agreement recorded.');

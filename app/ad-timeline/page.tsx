@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { supabase } from "@/lib/supabase";
-import { signedFiles } from "@/lib/ad-files";
+import { getSupabase } from "@/lib/supabase";
+import { signedFiles, type AdRequest } from "@/lib/ad-files";
 
 const timelineSteps = [
   "Request Submitted",
@@ -15,14 +15,14 @@ const timelineSteps = [
 
 export default function AdTimelinePage() {
   const [loading, setLoading] = useState(true);
-  const [requests, setRequests] = useState<any[]>([]);
+  const [requests, setRequests] = useState<AdRequest[]>([]);
   const [message, setMessage] = useState("");
 
   useEffect(() => {
     async function loadRequests() {
       const {
         data: { user },
-      } = await supabase.auth.getUser();
+      } = await getSupabase().auth.getUser();
 
       if (!user) {
         setMessage("Please log in to view your ad timeline.");
@@ -30,7 +30,7 @@ export default function AdTimelinePage() {
         return;
       }
 
-      const { data, error } = await supabase
+      const { data, error } = await getSupabase()
         .from("ad_requests")
         .select("*")
         .eq("user_id", user.id)
@@ -50,7 +50,7 @@ export default function AdTimelinePage() {
   }, []);
 
   async function approveDesign(id: string) {
-    await supabase
+    await getSupabase()
       .from("ad_requests")
       .update({
         merchant_approval_status: "Approved",
@@ -79,7 +79,7 @@ export default function AdTimelinePage() {
 
     if (!feedback) return;
 
-    await supabase
+    await getSupabase()
       .from("ad_requests")
       .update({
         merchant_approval_status: "Changes Requested",
@@ -182,6 +182,7 @@ export default function AdTimelinePage() {
                           target="_blank"
                           rel="noopener noreferrer"
                         >
+                          {/* eslint-disable-next-line @next/next/no-img-element -- Keep signed URLs out of the image optimizer cache. */}
                           <img
                             src={fileUrl}
                             alt="Uploaded file"
@@ -209,8 +210,9 @@ export default function AdTimelinePage() {
 
                   <br />
 
+                  {/* eslint-disable-next-line @next/next/no-img-element -- Keep signed URLs out of the image optimizer cache. */}
                   <img
-                    src={request.preview_url}
+                    src={request.preview_url ?? undefined}
                     alt="Ad Preview"
                     style={{
                       marginTop: "12px",

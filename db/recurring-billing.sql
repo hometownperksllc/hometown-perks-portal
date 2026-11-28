@@ -7,7 +7,6 @@ create table public.screen_hosts (
 alter table public.screen_hosts enable row level security;
 revoke all on public.screen_hosts from anon,authenticated;
 grant all on public.screen_hosts to service_role;
-insert into public.screen_hosts(display_name) values ('Fazoli’s'),('Woodbooger Grill'),('Pikeville Smiles Dental Center'),('Mi Hacienda'),('El Picante'),('The Laundry Den');
 create table public.enrollment_billing (
  enrollment_id uuid primary key references public.paid_enrollments(id),
  square_customer_id text, square_card_id text, card_last_four text, card_brand text,

@@ -1,7 +1,7 @@
 'use client';
 import {useEffect,useState} from 'react';
 import Link from 'next/link';
-import {supabase} from '@/lib/supabase';
+import {getSupabase} from '@/lib/supabase';
 type Overview={businessName:string|null;enrollmentStatus:string|null;isOwner:boolean;counts:{requests:number;approved:number;running:number;views:number;website:number;facebook:number;instagram:number;reviews:number;phone:number}};
 const tools=[['Submit ad request','/ad-request'],['Review ad timeline','/ad-timeline'],['Set up Connect Plate','/connect-plate'],['Edit Connect Plate','/edit-connect-plate'],['View analytics','/analytics'],['Manage billing','/billing'],['Agreements & Documents','/documents']];
 export default function AccountOverview({analytics=false}:{analytics?:boolean}){
@@ -9,7 +9,7 @@ export default function AccountOverview({analytics=false}:{analytics?:boolean}){
  useEffect(()=>{
   const controller=new AbortController();let active=true;
   async function load(){try{
-   const {data:{session}}=await supabase.auth.getSession();
+   const {data:{session}}=await getSupabase().auth.getSession();
    if(!session)throw Error('Sign in to view your account.');
    const response=await fetch('/api/merchant/overview',{headers:{Authorization:`Bearer ${session.access_token}`},cache:'no-store',signal:controller.signal});
    const result=await response.json();if(!response.ok)throw Error(result.error??'Account data unavailable.');
@@ -17,7 +17,7 @@ export default function AccountOverview({analytics=false}:{analytics?:boolean}){
   }catch(e){if(active)setMessage(e instanceof Error?e.message:'Account data unavailable.');}}
   void load();return()=>{active=false;controller.abort();};
  },[attempt]);
- async function logout(){const {error}=await supabase.auth.signOut();if(error){setMessage('Unable to sign out. Please try again.');return;}window.location.assign('/login');}
+ async function logout(){const {error}=await getSupabase().auth.signOut();if(error){setMessage('Unable to sign out. Please try again.');return;}window.location.assign('/login');}
  const stats=data?analytics?[['Connect Plate page views',data.counts.views],['Website clicks',data.counts.website],['Facebook clicks',data.counts.facebook],['Instagram clicks',data.counts.instagram],['Review link clicks',data.counts.reviews],['Phone link clicks',data.counts.phone]]:[['Ad requests',data.counts.requests],['Approved ads',data.counts.approved],['Running ads',data.counts.running],['Connect Plate page views',data.counts.views],['Website clicks',data.counts.website],['Review link clicks',data.counts.reviews]]:[];
  return <main className="min-h-screen bg-gradient-to-br from-slate-950 via-blue-950 to-blue-900 text-white p-6 sm:p-10"><div className="max-w-6xl mx-auto">
   <header className="flex flex-wrap justify-between items-center gap-5 mb-10"><div><p className="uppercase tracking-widest text-blue-300 text-sm mb-3">{analytics?'Merchant analytics':'Merchant dashboard'}</p><h1 className="text-4xl sm:text-6xl font-bold">Hometown Perks</h1></div>{data&&<button onClick={()=>void logout()} className="rounded-xl bg-blue-600 px-6 py-3 font-semibold">Log Out</button>}</header>

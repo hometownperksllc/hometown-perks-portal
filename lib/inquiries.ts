@@ -1,4 +1,13 @@
 export const inquiryOrigins = new Set(['https://www.hometownperksusa.com','https://hometownperksusa.com']);
+const developmentPublicOrigin = process.env.INQUIRY_PUBLIC_ORIGIN ??
+  (process.env.NODE_ENV === "development" ? "http://localhost:3001" : undefined);
+if (developmentPublicOrigin) {
+  const url = new URL(developmentPublicOrigin);
+  if (["http:", "https:"].includes(url.protocol) && url.origin === developmentPublicOrigin) {
+    inquiryOrigins.add(url.origin);
+  }
+}
+
 export type Inquiry = {requestId:string;business:string;contact:string;email:string;phone:string;area:string;message:string;plate:boolean};
 export function validateInquiry(value:unknown):Inquiry|null {
  if(!value || typeof value!=='object')return null;

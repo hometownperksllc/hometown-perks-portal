@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { supabase } from "@/lib/supabase";
+import { getSupabase } from "@/lib/supabase";
 
 export default function ConnectPlatePage() {
   const [form, setForm] = useState({
@@ -21,7 +21,7 @@ export default function ConnectPlatePage() {
     e.preventDefault();
  const {
   data: { user },
-} = await supabase.auth.getUser();
+} = await getSupabase().auth.getUser();
 
 if (!user) {
   alert("Please log in before submitting your Connect Plate setup.");
@@ -36,7 +36,7 @@ if (logoFile) {
   }
   const fileName = `${user.id}/${crypto.randomUUID()}-${logoFile.name.replace(/[^a-zA-Z0-9.-]/g, "_")}`;
 
-  const { error: uploadError } = await supabase.storage
+  const { error: uploadError } = await getSupabase().storage
     .from("business-logos")
     .upload(fileName, logoFile);
 
@@ -45,7 +45,7 @@ if (logoFile) {
     return;
   }
   if (!uploadError) {
-    const { data } = supabase.storage
+    const { data } = getSupabase().storage
       .from("business-logos")
       .getPublicUrl(fileName);
 
@@ -60,7 +60,7 @@ const slug = form.business_name
   .replace(/\s+/g, "-")
   .replace(/-+/g, "-");
 
-const existing = await supabase
+const existing = await getSupabase()
   .from("connect_plate_setups")
   .select("id,logo_url")
   .eq("user_id", user.id)
@@ -70,7 +70,7 @@ if (existing.error) { alert("Your existing setup could not be checked. Please tr
 let error = null;
 
 if (existing.data && existing.data.length > 0) {
-  const result = await supabase
+  const result = await getSupabase()
     .from("connect_plate_setups")
     .update({
       business_display_name: form.business_name,
@@ -87,7 +87,7 @@ if (existing.data && existing.data.length > 0) {
 
   error = result.error;
 } else {
-  const result = await supabase
+  const result = await getSupabase()
     .from("connect_plate_setups")
     .insert([
       {

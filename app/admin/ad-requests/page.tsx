@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { supabase } from "@/lib/supabase";
-import { signedFiles } from "@/lib/ad-files";
+import { getSupabase } from "@/lib/supabase";
+import { signedFiles, type AdRequest } from "@/lib/ad-files";
 
 const statuses = [
   "Request Submitted",
@@ -15,23 +15,26 @@ const statuses = [
   "Running",
 ];
 
+async function fetchRequests(): Promise<AdRequest[]> {
+  const { data } = await getSupabase()
+    .from("ad_requests")
+    .select("*")
+    .order("created_at", { ascending: false });
+  return signedFiles(data || []);
+}
+
 export default function AdminAdRequestsPage() {
-  const [requests, setRequests] = useState<any[]>([]);
+  const [requests, setRequests] = useState<AdRequest[]>([]);
   const [notes, setNotes] = useState<Record<string, string>>({});
 
   async function saveRequest(id: string, updates: Record<string, string>) {
-    const {data:{session}}=await supabase.auth.getSession();
+    const {data:{session}}=await getSupabase().auth.getSession();
     if (!session) { window.location.assign('/login'); return; }
     const response=await fetch('/api/admin/ad-requests', {method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${session.access_token}`},body:JSON.stringify({id,...updates})});
     if(!response.ok) alert('Unable to update the ad request.');
   }
   async function loadRequests() {
-    const { data } = await supabase
-      .from("ad_requests")
-      .select("*")
-      .order("created_at", { ascending: false });
-
-    setRequests(await signedFiles(data || []));
+    setRequests(await fetchRequests());
   }
 
   async function updateStatus(id: string, status: string) {
@@ -57,7 +60,7 @@ export default function AdminAdRequestsPage() {
     if (!owner) return;
     const filePath = `${owner}/${crypto.randomUUID()}-${file.name.replace(/[^a-zA-Z0-9.-]/g, '_')}`;
 
-    const { error: uploadError } = await supabase.storage
+    const { error: uploadError } = await getSupabase().storage
       .from("ad-previews")
       .upload(filePath, file);
 
@@ -72,7 +75,13 @@ export default function AdminAdRequestsPage() {
   }
 
   useEffect(() => {
-    loadRequests();
+    let active = true;
+    void fetchRequests().then((data) => {
+      if (active) setRequests(data);
+    }).catch(() => {
+      if (active) setRequests([]);
+    });
+    return () => { active = false; };
   }, []);
 
   return (
@@ -121,6 +130,7 @@ export default function AdminAdRequestsPage() {
                     target="_blank"
                     rel="noopener noreferrer"
                   >
+                    {/* eslint-disable-next-line @next/next/no-img-element -- Keep signed URLs out of the image optimizer cache. */}
                     <img
                       src={fileUrl}
                       alt="Merchant uploaded file"
@@ -218,6 +228,7 @@ export default function AdminAdRequestsPage() {
             <div style={{ marginTop: "20px" }}>
               <strong>Current Ad Preview</strong>
 
+              {/* eslint-disable-next-line @next/next/no-img-element -- Keep signed URLs out of the image optimizer cache. */}
               <img
                 src={request.preview_url}
                 alt="Preview"

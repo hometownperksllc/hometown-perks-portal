@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { supabase } from "@/lib/supabase";
+import { getSupabase } from "@/lib/supabase";
 
 export default function LoginPage() {
   const [email, setEmail] = useState("");
@@ -12,17 +12,16 @@ export default function LoginPage() {
     e.preventDefault();
     setMessage("");
 
-    const { error } = await supabase.auth.signInWithPassword({
-      email,
-      password,
-    });
-
-    if (error) {
-      setMessage(error.message);
-      return;
+    try {
+      const { error } = await getSupabase().auth.signInWithPassword({ email, password });
+      if (error) {
+        setMessage(error.message);
+        return;
+      }
+      window.location.assign("/dashboard");
+    } catch {
+      setMessage("Sign-in is temporarily unavailable.");
     }
-
-    window.location.href = "/dashboard";
   }
 
   return (

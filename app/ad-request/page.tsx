@@ -1,12 +1,7 @@
 "use client";
 
 import { useState, useEffect, type FormEvent } from "react";
-import { createClient } from "@supabase/supabase-js";
-
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-);
+import { getSupabase } from "@/lib/supabase";
 
 export default function AdRequestPage() {
   const [businessName, setBusinessName] = useState("");
@@ -19,11 +14,11 @@ export default function AdRequestPage() {
     async function loadMerchant() {
       const {
         data: { session },
-      } = await supabase.auth.getSession();
+      } = await getSupabase().auth.getSession();
 
       if (!session?.user?.email) return;
 
-      const { data } = await supabase
+      const { data } = await getSupabase()
         .from("merchants")
         .select("business_name")
         .eq("user_id", session.user.id)
@@ -45,7 +40,7 @@ export default function AdRequestPage() {
 
     const {
       data: { session },
-    } = await supabase.auth.getSession();
+    } = await getSupabase().auth.getSession();
 
     if (!session?.user) {
       setStatus("You must be logged in.");
@@ -59,7 +54,7 @@ export default function AdRequestPage() {
       for (const file of Array.from(files)) {
         const fileName = `${session.user.id}/${crypto.randomUUID()}-${file.name.replace(/[^a-zA-Z0-9.-]/g, "_")}`;
 
-        const { error: uploadError } = await supabase.storage
+        const { error: uploadError } = await getSupabase().storage
           .from("ad-request-files")
           .upload(fileName, file);
 
@@ -68,7 +63,7 @@ export default function AdRequestPage() {
       }
     }
 
-    const { error } = await supabase.from("ad_requests").insert([
+    const { error } = await getSupabase().from("ad_requests").insert([
       {
         business_name: businessName,
         user_id: session.user.id,

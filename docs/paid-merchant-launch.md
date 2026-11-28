@@ -4,7 +4,7 @@ Enrollment is disabled by default in both the server environment and database. E
 
 ## Required server-only environment variables
 
-- SUPABASE_SERVICE_ROLE_KEY (never NEXT_PUBLIC)
+- SUPABASE_SECRET_KEY (server only; existing deployments can use SUPABASE_SERVICE_ROLE_KEY)
 - PAID_ENROLLMENT_ENABLED=false
 - SQUARE_ENVIRONMENT=sandbox while testing, production only after verification
 - SQUARE_ACCESS_TOKEN for the same environment and Hometown Perks Square account
