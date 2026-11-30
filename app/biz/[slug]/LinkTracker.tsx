@@ -1,45 +1,51 @@
-"use client";
+'use client';
 
+import { useEffect, useRef, type ReactNode } from 'react';
+import type { ConnectPlateLinkType } from '@/lib/connect-plate';
 
+function recordEvent(slug: string, eventType: ConnectPlateLinkType | 'page_view') {
+  void fetch('/api/connect-plate/track', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ slug, eventType }),
+    keepalive: true,
+  }).catch(() => undefined);
+}
 
-export default function LinkTracker({
-  href,
-  linkType,
-  business,
-  children,
-}: {
+export function PageViewTracker({ slug }: { slug: string }) {
+  const recorded = useRef<string | null>(null);
+
+  useEffect(() => {
+    function recordVisiblePage() {
+      if (recorded.current === slug || document.visibilityState !== 'visible') return;
+      recorded.current = slug;
+      recordEvent(slug, 'page_view');
+    }
+    recordVisiblePage();
+    document.addEventListener('visibilitychange', recordVisiblePage);
+    return () => document.removeEventListener('visibilitychange', recordVisiblePage);
+  }, [slug]);
+
+  return null;
+}
+
+export default function LinkTracker({ href, linkType, slug, children }: {
   href: string;
-  linkType: string;
-  business: { id: string; slug: string };
-  children: React.ReactNode;
+  linkType: ConnectPlateLinkType;
+  slug: string;
+  children: ReactNode;
 }) {
-  async function trackClick() {
-    await fetch('/api/connect-plate/track', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ slug: business.slug, linkType }), keepalive: true,
-    });
-  }
-
   return (
     <a
       href={href}
-      onClick={trackClick}
-      style={buttonStyle}
-      target={href.startsWith("tel:") ? undefined : "_blank"}
-      rel={href.startsWith("tel:") ? undefined : "noopener noreferrer"}
+      onClick={() => recordEvent(slug, linkType)}
+      onAuxClick={event => { if (event.button === 1) recordEvent(slug, linkType); }}
+      target={linkType === 'phone' ? undefined : '_blank'}
+      rel={linkType === 'phone' ? undefined : 'noopener noreferrer'}
+      className="flex min-h-12 items-center justify-between gap-4 rounded-xl border border-blue-300/20 bg-blue-950/70 px-5 py-3.5 text-left font-semibold text-white transition hover:border-blue-300/60 hover:bg-blue-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-300"
     >
       {children}
+      <span aria-hidden="true" className="text-blue-300">↗</span>
     </a>
   );
 }
-
-const buttonStyle = {
-  display: "block",
-  background: "#facc15",
-  color: "black",
-  padding: "16px",
-  borderRadius: "14px",
-  textDecoration: "none",
-  fontWeight: "bold",
-  textAlign: "center" as const,
-};

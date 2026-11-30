@@ -3,6 +3,7 @@ import {sandboxClient} from '@/lib/billing/sandbox';
 import {firstRenewalDate,localDate} from '@/lib/billing/recurring';
 import {stopRenewal} from '@/lib/billing/cancellation';
 import {readSandboxStatus} from '@/lib/billing/sandbox-status';
+import {validId} from '@/lib/documents/files';
 export const maxDuration=60;
 export async function GET(request:Request){
  try{if(!await adminFor(request))return Response.json({error:'Owner access required.'},{status:403});
@@ -20,16 +21,19 @@ export async function GET(request:Request){
  }catch{return Response.json({error:'Sandbox test status unavailable.'},{status:503});}
 }
 export async function POST(request:Request){
- let stage='authorization',runId:string|undefined;
+ let stage='authorization',runId:string|undefined,ownerId:string|undefined;
  try{
   const owner=await adminFor(request);if(!owner)return Response.json({error:'Owner access required.'},{status:403});
-  const body=await request.json();if(typeof body.runId!=='string'|| !/^[0-9a-f-]{36}$/i.test(body.runId))return Response.json({error:'Invalid test run.'},{status:400});
-  runId=body.runId;const client=sandboxClient(),db=database(),locationId=process.env.SQUARE_SANDBOX_LOCATION_ID!;
+  const body=await request.json().catch(()=>null);if(!validId(body?.runId))return Response.json({error:'Invalid test run.'},{status:400});
+  const requestedRunId=body.runId,ownerUserId=owner.id;
+  runId=requestedRunId;const client=sandboxClient(),db=database(),locationId=process.env.SQUARE_SANDBOX_LOCATION_ID!;
   const today=localDate();
   const created=await db.from('square_sandbox_runs').upsert({id:runId,owner_user_id:owner.id,live_date:today,renewal_start_date:firstRenewalDate(today)},{onConflict:'id',ignoreDuplicates:true});if(created.error)throw created.error;
-  const {data:run,error}=await db.from('square_sandbox_runs').select('*').eq('id',runId).eq('owner_user_id',owner.id).single();if(error)throw error;
+  const {data:run,error}=await db.from('square_sandbox_runs').select('*').eq('id',runId).eq('owner_user_id',owner.id).maybeSingle();if(error)throw error;
+  if(!run)return Response.json({error:'Sandbox run not found.'},{status:404});
+  ownerId=owner.id;
   if(run.stage==='completed')return Response.json({success:true,runId});
-  async function save(fields:Record<string,unknown>){const result=await db.from('square_sandbox_runs').update({...fields,stage,updated_at:new Date().toISOString()}).eq('id',runId!);if(result.error)throw result.error;}
+  async function save(fields:Record<string,unknown>){const result=await db.from('square_sandbox_runs').update({...fields,stage,updated_at:new Date().toISOString()}).eq('id',requestedRunId).eq('owner_user_id',ownerUserId);if(result.error)throw result.error;}
   stage='create_test_order';
   const order=await client.orders.create({idempotencyKey:`order-${runId}`,order:{locationId,referenceId:runId,lineItems:[{name:'Sandbox only Hometown Perks first 30 days',quantity:'1',basePriceMoney:{amount:BigInt(14900),currency:'USD'}}]}});
   if(!order.order?.id)throw new Error();await save({square_order_id:order.order.id});
@@ -58,8 +62,8 @@ export async function POST(request:Request){
   stage='completed';await save({});return Response.json({success:true,runId,firstRenewalDate:run.renewal_start_date});
  }catch(error){
   const details=error as {statusCode?:number;errors?:{code?:string}[]};const code=details.errors?.[0]?.code;
-  console.error('[square_sandbox] test_failed',{stage,statusCode:details.statusCode??null,code:code&&/^[A-Z0-9_]{1,40}$/.test(code)?code:null});
-  if(runId){try{await database().from('square_sandbox_runs').update({stage,last_error_code:code&&/^[A-Z0-9_]{1,40}$/.test(code)?code:'TEST_FAILED'}).eq('id',runId);}catch{}}
+  console.error('[square_sandbox] test_failed',{stage,statusCode:typeof details?.statusCode==='number'?details.statusCode:null,code:code&&/^[A-Z0-9_]{1,40}$/.test(code)?code:null});
+  if(runId&&ownerId){try{await database().from('square_sandbox_runs').update({stage,last_error_code:code&&/^[A-Z0-9_]{1,40}$/.test(code)?code:'TEST_FAILED'}).eq('id',runId).eq('owner_user_id',ownerId);}catch{}}
   return Response.json({error:'Sandbox test stopped. Review the stage and retry the same run.',stage,runId},{status:503});
  }
 }

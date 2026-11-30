@@ -1,5 +1,14 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),Module=require('node:module'),ts=require('typescript');
-function load(path,overrides={}){const m=new Module(path,module);m.paths=module.paths;const req=m.require.bind(m);m.require=n=>overrides[n]??req(n);m._compile(ts.transpileModule(fs.readFileSync(path,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText,path);return m.exports;}
+function load(path, overrides = {}) {
+ const m = new Module(path, module);
+ m.paths = module.paths;
+ const req = m.require.bind(m);
+ m.require = name => overrides[name] ?? (name.startsWith('@/lib/') ? load(`${name.slice(2)}.ts`, overrides) : req(name));
+ m._compile(ts.transpileModule(fs.readFileSync(path, 'utf8'), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+ }).outputText, path);
+ return m.exports;
+}
 test('public diagnostic and arbitrary email endpoints cannot call external services',async()=>{
  assert.equal((await load('app/api/test-square/route.ts').GET()).status,404);
  assert.equal((await load('app/api/send-email/route.ts').POST()).status,410);
@@ -10,7 +19,7 @@ test('Connect Plate writes reject signed-out requests before reading a body or d
 });
 test('owner management rejects merchants before reading private records',async()=>{
  for(const path of ['app/api/admin/overview/route.ts','app/api/admin/ad-requests/route.ts']){
-  const route=load(path,{'@/lib/billing/recurring':{},'@/lib/billing/server':{adminFor:async()=>null,database(){throw Error('must not reach db');}}});
+  const route=load(path,{'@/lib/billing/recurring':{},'@/lib/ad-storage':{},'@/lib/ad-workflow':{},'@/lib/documents/files':{},'@/lib/billing/server':{adminFor:async()=>null,database(){throw Error('must not reach db');}}});
   assert.equal((await (route.GET??route.POST)(new Request('https://portal.example/api'))).status,403);
  }
 });

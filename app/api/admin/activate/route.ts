@@ -3,11 +3,14 @@ import {stopRenewal} from '@/lib/billing/cancellation';
 import {recurringEnabled,localDate,validMonthlyPlan} from '@/lib/billing/recurring';
 export async function POST(request:Request){
  let createdSubscriptionId:string|null=null,provider:ReturnType<typeof square>|null=null;
+ let activationSaved=false,cancellationRequested=false;
  try{
   if(!recurringEnabled())return Response.json({error:'Monthly billing activation is not open yet.'},{status:403});
   if(!await adminFor(request))return Response.json({error:'Owner access required.'},{status:403});
-  const body=await request.json();
-  if(body.confirmAdLive!==true || typeof body.enrollmentId!=='string' || typeof body.adRequestId!=='string')return Response.json({error:'Confirm the approved ad is live at every contracted location.'},{status:400});
+  const body=await request.json().catch(()=>null);
+  const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  if(body?.confirmAdLive!==true || typeof body.enrollmentId!=='string' || !uuid.test(body.enrollmentId)
+   || typeof body.adRequestId!=='string' || !uuid.test(body.adRequestId))return Response.json({error:'Confirm the approved ad is live at every contracted location.'},{status:400});
   const planId=process.env.SQUARE_MONTHLY_PLAN_VARIATION_ID;if(!planId)throw new Error();
   const client=square(),db=database();provider=client;
   const plan=await client.catalog.object.get({objectId:planId});
@@ -21,10 +24,22 @@ export async function POST(request:Request){
   if(!sub?.id || sub.status!=='PENDING' || sub.cardId!==b.square_card_id || sub.startDate!==b.renewal_start_date || sub.customerId!==b.square_customer_id || sub.planVariationId!==planId)throw new Error();
   const saved=await db.rpc('finish_recurring_activation',{p_enrollment_id:body.enrollmentId,p_subscription_id:sub.id,p_status:sub.status??'PENDING'});
   if(saved.error)throw saved.error;
+  activationSaved=true;
   // Cancellation can race a provider request. Re-read and honor a recorded cancellation.
   const state=await db.from('enrollment_billing').select('cancellation_requested_at').eq('enrollment_id',body.enrollmentId).single();
   if(state.error)throw state.error;
-  if(state.data.cancellation_requested_at){const stopped=await stopRenewal(client,sub.id); const savedCancel=await db.from('enrollment_billing').update({cancellation_confirmed_at:new Date().toISOString(),square_subscription_status:stopped.status}).eq('enrollment_id',body.enrollmentId);if(savedCancel.error)throw savedCancel.error;}
-  return Response.json({success:true,firstRenewalDate:b.renewal_start_date});
- }catch{if(createdSubscriptionId && provider){try{await stopRenewal(provider,createdSubscriptionId);}catch{console.error('[billing_activation] provider_cleanup_requires_review');}}return Response.json({error:'Activation could not be confirmed. Contact support to reconcile the same enrollment; do not create a separate subscription.'},{status:503});}
+  if(state.data.cancellation_requested_at){
+   cancellationRequested=true;
+   const stopped=await stopRenewal(client,sub.id);
+   const savedCancel=await db.from('enrollment_billing').update({cancellation_confirmed_at:new Date().toISOString(),square_subscription_status:stopped.status}).eq('enrollment_id',body.enrollmentId);
+   if(savedCancel.error)throw savedCancel.error;
+  }
+  return Response.json({success:true,firstRenewalDate:b.renewal_start_date,...(cancellationRequested?{renewalCanceled:true}:{})});
+ }catch{
+  // After activation is saved, a failed status read cannot justify stopping a valid subscription.
+  if(createdSubscriptionId && provider && (!activationSaved || cancellationRequested)){
+   try{await stopRenewal(provider,createdSubscriptionId);}catch{console.error('[billing_activation] provider_cleanup_requires_review');}
+  }
+  return Response.json({error:'Activation could not be confirmed. Contact support to reconcile the same enrollment; do not create a separate subscription.'},{status:503});
+ }
 }

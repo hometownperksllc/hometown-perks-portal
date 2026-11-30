@@ -15,6 +15,19 @@ begin
       'public.save_advertiser_inquiry(uuid,text,text,text,text,text,text,boolean)', 'EXECUTE') then
     raise exception 'Inquiry access was granted to a browser role';
   end if;
+  if exists (select from pg_tables where schemaname = 'public' and not rowsecurity) then
+    raise exception 'Expected row-level security on all development portal tables';
+  end if;
+  if has_column_privilege('authenticated', 'public.connect_plate_setups', 'slug', 'UPDATE')
+    or has_column_privilege('authenticated', 'public.connect_plate_setups', 'user_id', 'INSERT')
+    or has_table_privilege('anon', 'public.connect_plate_setups', 'SELECT') then
+    raise exception 'Browser role can bypass Connect Plate publication controls';
+  end if;
+  if to_regprocedure('public.rls_auto_enable()') is not null
+    and (has_function_privilege('anon', 'public.rls_auto_enable()', 'EXECUTE')
+      or has_function_privilege('authenticated', 'public.rls_auto_enable()', 'EXECUTE')) then
+    raise exception 'Browser role can execute the internal RLS event function';
+  end if;
 end
 $$;
 
@@ -35,10 +48,9 @@ begin
   if exists (select from public.portal_admin_users) then
     raise exception 'Merchant can read another account''s owner membership';
   end if;
-  update public.ad_requests set merchant_approval_status = 'Approved'
-  where id = 'a1100000-1111-4111-8111-111111111111';
-  if not found then
-    raise exception 'Merchant cannot review their own ad';
+  if has_column_privilege('authenticated', 'public.ad_requests', 'merchant_approval_status', 'UPDATE')
+    or has_column_privilege('authenticated', 'public.ad_requests', 'user_id', 'INSERT') then
+    raise exception 'Browser role can bypass advertisement workflow validation';
   end if;
   begin
     update public.ad_requests set status = 'Running';

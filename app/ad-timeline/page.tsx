@@ -1,377 +1,207 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import Link from "next/link";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { AdAsset } from "@/app/components/AdAsset";
+import styles from "@/app/components/advertising.module.css";
+import { signedFiles, type AdRequest, type SignedAdRequest } from "@/lib/ad-files";
+import { AD_TEXT_LIMIT, adProgress, adStatus, canReviewAd, type AdDecision } from "@/lib/ad-workflow";
 import { getSupabase } from "@/lib/supabase";
-import { signedFiles, type AdRequest } from "@/lib/ad-files";
 
-const timelineSteps = [
-  "Request Submitted",
-  "In Design",
-  "Ready for Review",
-  "Approved",
-  "Scheduled",
-  "Running",
-];
+type Review = { request: SignedAdRequest; decision: AdDecision };
+type PageState = { kind: "loading" | "signed-out" | "error" } | { kind: "ready"; requests: SignedAdRequest[] };
+
+const dateFormatter = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+
+async function getTimeline(): Promise<PageState> {
+  try {
+    const supabase = getSupabase();
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return { kind: "signed-out" };
+    const { data, error } = await supabase.from("ad_requests").select("*")
+      .eq("user_id", user.id).order("created_at", { ascending: false });
+    if (error) throw error;
+    return { kind: "ready", requests: await signedFiles(data) };
+  } catch {
+    return { kind: "error" };
+  }
+}
 
 export default function AdTimelinePage() {
-  const [loading, setLoading] = useState(true);
-  const [requests, setRequests] = useState<AdRequest[]>([]);
+  const [page, setPage] = useState<PageState>({ kind: "loading" });
+  const [review, setReview] = useState<Review | null>(null);
+  const [feedback, setFeedback] = useState("");
+  const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+  const dialog = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
-    async function loadRequests() {
-      const {
-        data: { user },
-      } = await getSupabase().auth.getUser();
-
-      if (!user) {
-        setMessage("Please log in to view your ad timeline.");
-        setLoading(false);
-        return;
-      }
-
-      const { data, error } = await getSupabase()
-        .from("ad_requests")
-        .select("*")
-        .eq("user_id", user.id)
-        .order("created_at", { ascending: false });
-
-      if (error) {
-        console.error(error);
-        setMessage("Could not load ad requests.");
-      } else {
-        setRequests(await signedFiles(data || []));
-      }
-
-      setLoading(false);
-    }
-
-    loadRequests();
+    let active = true;
+    void getTimeline().then((state) => {
+      if (active) setPage(state);
+    });
+    return () => { active = false; };
   }, []);
 
-  async function approveDesign(id: string) {
-    await getSupabase()
-      .from("ad_requests")
-      .update({
-        merchant_approval_status: "Approved",
-        approved_at: new Date().toISOString(),
-      })
-      .eq("id", id);
+  useEffect(() => {
+    if (review && !dialog.current?.open) dialog.current?.showModal();
+  }, [review]);
 
-    await fetch("/api/send-email", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        to: "support@hometownperksusa.com",
-        subject: "Ad Design Approved",
-        message:
-          "A merchant has approved their ad design in the Hometown Perks portal.",
-      }),
-    });
-
-    window.location.reload();
+  async function refresh() {
+    setPage({ kind: "loading" });
+    setPage(await getTimeline());
   }
 
-  async function requestChanges(id: string) {
-    const feedback = prompt("What changes would you like made?");
-
-    if (!feedback) return;
-
-    await getSupabase()
-      .from("ad_requests")
-      .update({
-        merchant_approval_status: "Changes Requested",
-        merchant_feedback: feedback,
-      })
-      .eq("id", id);
-
-    await fetch("/api/send-email", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        to: "support@hometownperksusa.com",
-        subject: "Merchant Requested Ad Changes",
-        message: `A merchant requested changes to an ad design. Feedback: ${feedback}`,
-      }),
-    });
-
-    window.location.reload();
+  function openReview(request: SignedAdRequest, decision: AdDecision) {
+    setFeedback("");
+    setError("");
+    setMessage("");
+    setReview({ request, decision });
   }
 
-  if (loading) {
-    return <main style={pageStyle}>Loading...</main>;
+  async function submitReview(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!review || saving) return;
+    if (review.decision === "Changes Requested" && !feedback.trim()) {
+      setError("Enter a description of the changes you need.");
+      return;
+    }
+    setSaving(true);
+    setError("");
+    try {
+      const { data: { session } } = await getSupabase().auth.getSession();
+      if (!session) {
+        setError("Your session expired. Sign in again before submitting your review.");
+        return;
+      }
+      const response = await fetch("/api/merchant/ad-requests", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.access_token}` },
+        body: JSON.stringify({ id: review.request.id, preview_path: review.request.preview_path, decision: review.decision, feedback }),
+      });
+      const result = await response.json() as { request?: AdRequest; error?: string };
+      if (!response.ok || !result.request) {
+        setError(result.error || "Unable to save your review. Try again.");
+        return;
+      }
+      const updated = result.request;
+      setPage((current) => current.kind === "ready" ? {
+        kind: "ready",
+        requests: current.requests.map((request) => request.id === updated.id ? {
+          ...request,
+          status: updated.status,
+          merchant_approval_status: updated.merchant_approval_status,
+          merchant_feedback: updated.merchant_feedback,
+          approved_at: updated.approved_at,
+        } : request),
+      } : current);
+      setMessage(review.decision === "Approved" ? "Your design approval was saved." : "Your revision request was sent to Hometown Perks.");
+      dialog.current?.close();
+    } catch {
+      setError("Unable to save your review. Try again.");
+    } finally {
+      setSaving(false);
+    }
   }
 
   return (
-    <main style={pageStyle}>
-      <h1 style={{ fontSize: "48px" }}>Ad Design Timeline</h1>
+    <main className="portal-workspace">
+      <div className={`portal-container ${styles.workspace}`}>
+      <header className={styles.header}>
+        <div>
+          <h1>Ad Design Timeline</h1>
+          <p>Review proofs, follow revisions and see when your advertisements are scheduled.</p>
+        </div>
+        <div className={styles.actions}>
+          {page.kind === "ready" && <button className="portal-button" type="button" onClick={refresh}>Refresh</button>}
+          <Link className="portal-button portal-button-primary" href="/ad-request">New ad request</Link>
+        </div>
+      </header>
 
-      <p style={{ color: "#cbd5e1", fontSize: "18px" }}>
-        Track the progress of your submitted ad requests.
-      </p>
-
-      {message && <p style={{ color: "#facc15" }}>{message}</p>}
-
-      <div style={{ display: "grid", gap: "24px", marginTop: "32px" }}>
-        {requests.map((request) => {
-          const hasPreview = !!request.preview_url;
-
-          return (
-            <div key={request.id} style={cardStyle}>
-              <h2>{request.promotion_title || "Ad Request"}</h2>
-
-              <p style={{ color: "#cbd5e1" }}>
-                {request.promotion_details}
-              </p>
-
-              <div style={{ marginTop: "16px" }}>
-                <strong>Project Progress</strong>
-
-                <div style={timelineWrapper}>
-                  {timelineSteps.map((step, index) => {
-                    const active =
-                      timelineSteps.indexOf(request.status) >= index;
-
-                    return (
-                      <div
-                        key={step}
-                        style={{
-                          ...timelineStep,
-                          background: active ? "#22c55e" : "#334155",
-                        }}
-                      >
-                        {step}
-                      </div>
-                    );
-                  })}
-                </div>
-
-                <div
-                  style={{
-                    marginTop: "16px",
-                    display: "inline-block",
-                    background:
-                      request.status === "Approved"
-                        ? "#16a34a"
-                        : request.status === "Changes Requested"
-                        ? "#dc2626"
-                        : "#2563eb",
-                    padding: "10px 16px",
-                    borderRadius: "999px",
-                    fontWeight: "bold",
-                  }}
-                >
-                  {request.status}
-                </div>
+      {message && <p className={styles.notice} role="status">{message}</p>}
+      {page.kind === "loading" && <p className={`portal-panel ${styles.panel}`} role="status">Loading your ad requests…</p>}
+      {page.kind === "signed-out" && <div className={`portal-panel ${styles.panel}`}><p>Sign in to view your ad timeline.</p><Link className="portal-button portal-button-primary" href="/login">Sign in</Link></div>}
+      {page.kind === "error" && <div className={`portal-panel ${styles.panel}`}><p role="alert">Unable to load your ad requests.</p><button className="portal-button" type="button" onClick={refresh}>Try again</button></div>}
+      {page.kind === "ready" && !page.requests.length && (
+        <section className={`portal-panel ${styles.panel} ${styles.empty}`}>
+          <h2>No advertisement requests yet</h2>
+          <p>After you submit a request, its proofs and updates will appear here.</p>
+          <Link className="portal-button portal-button-primary" href="/ad-request">Submit your first request</Link>
+        </section>
+      )}
+      {page.kind === "ready" && page.requests.map((request) => {
+        const status = adStatus({ ...request, preview_url: request.preview_path });
+        const canReview = Boolean(request.preview && request.preview_path && canReviewAd({ ...request, preview_url: request.preview_path }, request.preview_path));
+        const title = request.promotion_title || "Advertisement request";
+        return (
+          <article key={request.id} className={`portal-panel ${styles.panel} ${styles.timelineCard}`}>
+            <header className={styles.requestHeading}>
+              <div>
+                <p className={styles.small}>Submitted {dateFormatter.format(new Date(request.created_at))}</p>
+                <h2>{title}</h2>
+                {request.promotion_details && <p className={styles.bodyText}>{request.promotion_details}</p>}
               </div>
+              <span className={styles.badge} data-status={status}>{status}</span>
+            </header>
 
-              {request.uploaded_files &&
-                request.uploaded_files.length > 0 && (
-                  <div style={{ marginTop: "20px" }}>
-                    <strong>Files You Uploaded</strong>
+            <ol className={styles.timeline} role="list" aria-label={`${title} progress`}>
+              {adProgress(status, Boolean(request.merchant_feedback)).map(({ stage, state }) => (
+                <li key={stage} data-state={state} aria-current={state === "current" ? "step" : undefined}>
+                  <span className={styles.stepDot} aria-hidden="true" />
+                  <span><strong>{stage}</strong><small>{state}</small></span>
+                </li>
+              ))}
+            </ol>
 
-                    <div style={imageGrid}>
-                      {request.uploaded_files.map((fileUrl: string) => (
-                        <a
-                          key={fileUrl}
-                          href={fileUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                        >
-                          {/* eslint-disable-next-line @next/next/no-img-element -- Keep signed URLs out of the image optimizer cache. */}
-                          <img
-                            src={fileUrl}
-                            alt="Uploaded file"
-                            style={imageStyle}
-                          />
-                        </a>
-                      ))}
-                    </div>
-                  </div>
+            <div className={styles.detailsGrid}>
+              <section className={styles.detail}>
+                <h3>Advertisement proof</h3>
+                {request.preview ? <AdAsset asset={request.preview} label="Current proof" /> : (
+                  <p>{request.preview_path ? "The current proof could not be loaded. Refresh the timeline to try again." : "Your proof will appear here when it’s ready."}</p>
                 )}
-
-              {request.admin_notes && (
-                <div style={noteBox}>
-                  <strong>Update From Hometown Perks</strong>
-
-                  <p style={{ marginTop: "10px", color: "#cbd5e1" }}>
-                    {request.admin_notes}
-                  </p>
-                </div>
-              )}
-
-              {hasPreview ? (
-                <div style={{ marginTop: "20px" }}>
-                  <strong>Ad Preview Ready For Review:</strong>
-
-                  <br />
-
-                  {/* eslint-disable-next-line @next/next/no-img-element -- Keep signed URLs out of the image optimizer cache. */}
-                  <img
-                    src={request.preview_url ?? undefined}
-                    alt="Ad Preview"
-                    style={{
-                      marginTop: "12px",
-                      maxWidth: "100%",
-                      borderRadius: "16px",
-                    }}
-                  />
-
-                  {request.status !== "Approved" && (
-                    <div style={buttonRow}>
-                      <button
-                        onClick={() => approveDesign(request.id)}
-                        style={approveButton}
-                      >
-                        Approve Design
-                      </button>
-
-                      <button
-                        onClick={() => requestChanges(request.id)}
-                        style={changesButton}
-                      >
-                        Request Changes
-                      </button>
-                    </div>
-                  )}
-
-                  {request.status === "Approved" && (
-                    <p style={approvedMessage}>
-                      ✅ This design has been approved.
-                    </p>
-                  )}
-                </div>
-              ) : (
-                <div style={waitingBox}>
-                  <strong>Ad Preview Not Ready Yet</strong>
-
-                  <p style={{ marginTop: "8px", color: "#cbd5e1" }}>
-                    Hometown Perks is still preparing your ad proof. Once it is
-                    uploaded, approval buttons will appear here.
-                  </p>
-                </div>
-              )}
-
-              {request.merchant_feedback && (
-                <div style={feedbackStyle}>
-                  <strong>Merchant Feedback:</strong>
-                  <p>{request.merchant_feedback}</p>
-                </div>
-              )}
+                {canReview && <div className={styles.actions}>
+                  <button type="button" className="portal-button portal-button-primary" onClick={() => openReview(request, "Approved")}>Approve design</button>
+                  <button type="button" className="portal-button" onClick={() => openReview(request, "Changes Requested")}>Request changes</button>
+                </div>}
+                {status === "Changes Requested" && <p>Hometown Perks has your feedback. You can review the next proof here.</p>}
+                {request.merchant_approval_status === "Approved" && <p>This proof was approved{request.approved_at ? ` on ${dateFormatter.format(new Date(request.approved_at))}` : ""}.</p>}
+              </section>
+              <section className={styles.detail}>
+                <h3>Request details</h3>
+                {request.admin_notes && <div className={styles.note}><h4>Update from Hometown Perks</h4><p className={styles.bodyText}>{request.admin_notes}</p></div>}
+                {request.merchant_feedback && <div className={styles.note}><h4>Most recent revision feedback</h4><p className={styles.bodyText}>{request.merchant_feedback}</p></div>}
+                {request.assets.length > 0 && <div><h4>Your attachments</h4><div className={styles.assets}>{request.assets.map((asset) => <AdAsset key={asset.url} asset={asset} />)}</div></div>}
+                {request.hasUnavailableFiles && <p>Some files couldn’t be loaded. Refresh to try again.</p>}
+                {!request.admin_notes && !request.merchant_feedback && !request.assets.length && !request.hasUnavailableFiles && <p>Updates and files attached to your request will appear here.</p>}
+              </section>
             </div>
-          );
-        })}
+          </article>
+        );
+      })}
 
-        {requests.length === 0 && (
-          <div style={cardStyle}>
-            <p>No ad requests found yet.</p>
+      <dialog ref={dialog} className={styles.dialog} aria-labelledby="ad-review-title" aria-describedby="ad-review-description"
+        onCancel={(event) => { if (saving) event.preventDefault(); }}
+        onClose={() => { setReview(null); setFeedback(""); setError(""); }}>
+        <form onSubmit={submitReview} className={styles.form}>
+          <div>
+            <h2 id="ad-review-title">{review?.decision === "Approved" ? "Approve design?" : "Request design changes"}</h2>
+            <p id="ad-review-description">{review?.decision === "Approved" ? "Confirm that you’re happy with the current proof so Hometown Perks can schedule your advertisement." : "Tell Hometown Perks what you’d like updated in the current proof."}</p>
           </div>
-        )}
+          {review?.decision === "Changes Requested" && <div className={styles.field}>
+            <label htmlFor="revision-feedback">Requested changes</label>
+            <textarea className="portal-field" id="revision-feedback" rows={5} value={feedback} onChange={(event) => setFeedback(event.target.value)} maxLength={AD_TEXT_LIMIT} required disabled={saving} />
+          </div>}
+          {error && <p className={styles.error} role="alert">{error}</p>}
+          <div className={`${styles.actions} ${styles.dialogActions}`}>
+            <button className="portal-button" type="button" onClick={() => dialog.current?.close()} disabled={saving}>Cancel</button>
+            <button className="portal-button portal-button-primary" type="submit" disabled={saving}>
+              {saving ? "Saving…" : review?.decision === "Approved" ? "Confirm approval" : "Send revision request"}
+            </button>
+          </div>
+        </form>
+      </dialog>
       </div>
     </main>
   );
 }
-
-const pageStyle = {
-  minHeight: "100vh",
-  background: "#020b2d",
-  color: "white",
-  padding: "40px",
-  fontFamily: "Arial",
-};
-
-const cardStyle = {
-  background: "#1e293b",
-  padding: "28px",
-  borderRadius: "20px",
-  maxWidth: "850px",
-};
-
-const imageGrid = {
-  display: "grid",
-  gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))",
-  gap: "12px",
-  marginTop: "12px",
-};
-
-const imageStyle = {
-  width: "100%",
-  borderRadius: "12px",
-  background: "white",
-};
-
-const noteBox = {
-  marginTop: "20px",
-  background: "#0f172a",
-  padding: "16px",
-  borderRadius: "12px",
-  border: "1px solid #334155",
-};
-
-const waitingBox = {
-  marginTop: "20px",
-  background: "#0f172a",
-  padding: "16px",
-  borderRadius: "12px",
-  border: "1px solid #334155",
-};
-
-const buttonRow = {
-  display: "flex",
-  gap: "12px",
-  marginTop: "20px",
-  flexWrap: "wrap" as const,
-};
-
-const approveButton = {
-  background: "#22c55e",
-  color: "white",
-  border: "none",
-  padding: "14px 20px",
-  borderRadius: "12px",
-  cursor: "pointer",
-  fontWeight: "bold" as const,
-};
-
-const changesButton = {
-  background: "#ef4444",
-  color: "white",
-  border: "none",
-  padding: "14px 20px",
-  borderRadius: "12px",
-  cursor: "pointer",
-  fontWeight: "bold" as const,
-};
-
-const approvedMessage = {
-  marginTop: "16px",
-  color: "#22c55e",
-  fontWeight: "bold" as const,
-};
-
-const feedbackStyle = {
-  marginTop: "20px",
-  background: "#0f172a",
-  padding: "16px",
-  borderRadius: "12px",
-  color: "#facc15",
-};
-
-const timelineWrapper = {
-  display: "flex",
-  flexWrap: "wrap" as const,
-  gap: "10px",
-  marginTop: "14px",
-};
-
-const timelineStep = {
-  padding: "10px 14px",
-  borderRadius: "999px",
-  color: "white",
-  fontSize: "14px",
-  fontWeight: "bold" as const,
-};

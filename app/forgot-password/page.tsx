@@ -1,35 +1,48 @@
 "use client";
 
+import Link from "next/link";
 import { useState, type FormEvent } from "react";
+import { AuthCard, AuthFeedback, authButton, authInput, authLink } from "@/app/_auth/auth-card";
 import { getSupabase } from "@/lib/supabase";
+
+const confirmation = "If this email has an account, you’ll receive a password setup link. Check your inbox and spam folder.";
+const unavailable = "The email service is temporarily unavailable. Wait a moment and try again.";
 
 export default function ForgotPasswordPage() {
   const [email, setEmail] = useState("");
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState("");
+  const [feedback, setFeedback] = useState<{ message: string; error: boolean } | null>(null);
 
   async function sendRecovery(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
     setBusy(true);
-    setMessage("");
+    setFeedback(null);
+
     try {
       const { error } = await getSupabase().auth.resetPasswordForEmail(email.trim(), {
-        redirectTo: `${window.location.origin}/reset-password`,
+        redirectTo: new URL("/reset-password", window.location.origin).href,
       });
-      setMessage(error ? "Unable to send the setup email. Please wait a minute and try again, or contact info@hometownperksusa.com." : "If this email has an account, a password setup link has been sent. Check your inbox and spam folder. Open the link and choose your own password.");
+      const failed = Boolean(error && error.code !== "user_not_found" && error.code !== "over_email_send_rate_limit");
+      setFeedback({ message: failed ? unavailable : confirmation, error: failed });
     } catch {
-      setMessage("Unable to send the setup email. Please try again.");
+      setFeedback({ message: unavailable, error: true });
     } finally {
       setBusy(false);
     }
   }
 
-  return <main className="min-h-screen bg-[#020b2d] px-6 py-12 text-white"><section className="mx-auto max-w-lg rounded-3xl bg-slate-800 p-8">
-    <h1 className="mb-4 text-3xl font-bold">Set up or reset your password</h1>
-    <p className="mb-6">Use the email address already linked to your Hometown Perks account. You will choose your password privately after opening the email link.</p>
-    <form onSubmit={sendRecovery}><label className="block" htmlFor="recovery-email">Email Address</label><input id="recovery-email" type="email" autoComplete="email" required value={email} onChange={event=>setEmail(event.target.value)} className="my-3 w-full rounded-xl bg-white p-3 text-slate-950"/>
-      <button disabled={busy} className="w-full rounded-xl bg-yellow-400 p-3 font-bold text-black disabled:opacity-50">{busy ? "Sending…" : "Send password setup email"}</button></form>
-    {message&&<p role="status" className="mt-5">{message}</p>}<a href="/login" className="mt-6 block text-sky-300">Back to login</a>
-  </section></main>;
+  return (
+    <AuthCard title="Set up or reset your password" description="Enter the email address linked to your Hometown Perks account.">
+      <form onSubmit={sendRecovery} className="space-y-4">
+        <label htmlFor="recovery-email" className="block text-sm font-medium">
+          Email address
+          <input id="recovery-email" type="email" autoComplete="email" required maxLength={254} value={email} onChange={(event) => setEmail(event.target.value)} className={authInput} />
+        </label>
+        <button type="submit" disabled={busy} className={authButton}>{busy ? "Sending…" : "Send password setup email"}</button>
+        {feedback && <AuthFeedback error={feedback.error}>{feedback.message}</AuthFeedback>}
+      </form>
+      <p className="mt-6 text-sm"><Link href="/login" className={authLink}>Back to sign in</Link></p>
+    </AuthCard>
+  );
 }

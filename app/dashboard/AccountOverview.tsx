@@ -1,30 +1,214 @@
-'use client';
-import {useEffect,useState} from 'react';
-import Link from 'next/link';
-import {getSupabase} from '@/lib/supabase';
-type Overview={businessName:string|null;enrollmentStatus:string|null;isOwner:boolean;counts:{requests:number;approved:number;running:number;views:number;website:number;facebook:number;instagram:number;reviews:number;phone:number}};
-const tools=[['Submit ad request','/ad-request'],['Review ad timeline','/ad-timeline'],['Set up Connect Plate','/connect-plate'],['Edit Connect Plate','/edit-connect-plate'],['View analytics','/analytics'],['Manage billing','/billing'],['Agreements & Documents','/documents']];
-export default function AccountOverview({analytics=false}:{analytics?:boolean}){
- const [data,setData]=useState<Overview|null>(null),[message,setMessage]=useState('Loading your account…'),[attempt,setAttempt]=useState(0);
- useEffect(()=>{
-  const controller=new AbortController();let active=true;
-  async function load(){try{
-   const {data:{session}}=await getSupabase().auth.getSession();
-   if(!session)throw Error('Sign in to view your account.');
-   const response=await fetch('/api/merchant/overview',{headers:{Authorization:`Bearer ${session.access_token}`},cache:'no-store',signal:controller.signal});
-   const result=await response.json();if(!response.ok)throw Error(result.error??'Account data unavailable.');
-   if(active){setData(result);setMessage('');}
-  }catch(e){if(active)setMessage(e instanceof Error?e.message:'Account data unavailable.');}}
-  void load();return()=>{active=false;controller.abort();};
- },[attempt]);
- async function logout(){const {error}=await getSupabase().auth.signOut();if(error){setMessage('Unable to sign out. Please try again.');return;}window.location.assign('/login');}
- const stats=data?analytics?[['Connect Plate page views',data.counts.views],['Website clicks',data.counts.website],['Facebook clicks',data.counts.facebook],['Instagram clicks',data.counts.instagram],['Review link clicks',data.counts.reviews],['Phone link clicks',data.counts.phone]]:[['Ad requests',data.counts.requests],['Approved ads',data.counts.approved],['Running ads',data.counts.running],['Connect Plate page views',data.counts.views],['Website clicks',data.counts.website],['Review link clicks',data.counts.reviews]]:[];
- return <main className="min-h-screen bg-gradient-to-br from-slate-950 via-blue-950 to-blue-900 text-white p-6 sm:p-10"><div className="max-w-6xl mx-auto">
-  <header className="flex flex-wrap justify-between items-center gap-5 mb-10"><div><p className="uppercase tracking-widest text-blue-300 text-sm mb-3">{analytics?'Merchant analytics':'Merchant dashboard'}</p><h1 className="text-4xl sm:text-6xl font-bold">Hometown Perks</h1></div>{data&&<button onClick={()=>void logout()} className="rounded-xl bg-blue-600 px-6 py-3 font-semibold">Log Out</button>}</header>
-  {message&&<section role="status" className="rounded-2xl bg-slate-800 p-6 mb-6"><p>{message}</p><div className="flex gap-5 mt-4"><Link className="text-blue-300 underline" href="/login">Sign in</Link><button className="text-blue-300 underline" onClick={()=>{setMessage('Loading your account…');setAttempt(n=>n+1);}}>Retry</button></div></section>}
-  {data&&<><section className="rounded-3xl bg-white/5 border border-white/10 p-7 sm:p-10 mb-8"><div className="flex flex-wrap gap-7 justify-between"><div><p className="text-blue-300 uppercase tracking-widest text-sm mb-3">Welcome back</p><h2 className="text-3xl font-bold mb-3">{data.businessName??(data.isOwner?'Owner dashboard':'Your account')}</h2><p className="text-blue-200 max-w-xl">Manage your advertisements, Connect Plate links and billing from one place.</p></div><div className="rounded-2xl bg-blue-600 p-6"><p className="text-sm uppercase tracking-widest mb-2">Advertising enrollment</p><p className="text-xl font-semibold">{data.enrollmentStatus?data.enrollmentStatus.replaceAll('_',' '):'No paid enrollment'}</p><Link href="/billing" className="inline-block underline mt-3">View billing details</Link></div></div></section>
-  <section aria-label={analytics?'Connect Plate activity':'Account statistics'} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 mb-8">{stats.map(([label,value])=><div key={label} className="rounded-2xl bg-white/5 border border-white/10 p-6"><p className="text-blue-200 mb-4">{label}</p><p className="text-4xl font-bold">{value}</p></div>)}</section>
-  <p className="text-blue-200 mb-8">Counts cover recorded activity for your account across all dates. Connect Plate page views and link clicks may include repeat visits and automated traffic; they do not measure unique people or screen-ad impressions.</p>
-  <section className="rounded-3xl bg-white/5 border border-white/10 p-7"><h2 className="text-2xl font-bold mb-5">{analytics?'Account tools':'Quick actions'}</h2><nav className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">{tools.map(([label,href])=><Link key={href} href={href} className="rounded-xl bg-blue-900/60 border border-blue-400/20 p-4 font-semibold hover:bg-blue-800">{label}</Link>)}{analytics&&<Link href="/dashboard" className="rounded-xl border border-blue-400/20 p-4">Back to dashboard</Link>}{data.isOwner&&<Link href="/admin" className="rounded-xl bg-blue-600 p-4 font-semibold">Owner management</Link>}</nav></section></>}
- </div></main>;
+"use client";
+
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
+import { getSupabase } from "@/lib/supabase";
+
+type Overview = {
+  businessName: string | null;
+  enrollmentStatus: string | null;
+  isOwner: boolean;
+  plateSlug: string | null;
+  counts: {
+    requests: number;
+    approved: number;
+    running: number;
+    views: number;
+    website: number;
+    facebook: number;
+    instagram: number;
+    reviews: number;
+    phone: number;
+  };
+};
+
+type State =
+  | { status: "loading" }
+  | { status: "error"; message: string }
+  | { status: "ready"; data: Overview };
+
+const enrollmentLabels: Record<string, string> = {
+  awaiting_payment: "Awaiting payment",
+  paid_pending_launch: "Paid · awaiting launch",
+  active: "Active",
+  partially_refunded: "Partially refunded",
+  refunded: "Refunded",
+};
+
+const formatter = new Intl.NumberFormat("en-US");
+
+function Statistics({ stats, heading }: {stats: { label: string; value: number }[]; heading: string }) {
+  return (
+    <section aria-label={heading}>
+      <h2 className="mb-4 text-xl font-semibold">{heading}</h2>
+      <dl className="grid grid-cols-2 gap-3 md:grid-cols-3 sm:gap-4">
+        {stats.map(({ label, value }) => (
+          <div className="portal-panel p-4 sm:p-5" key={label}>
+            <dt className="portal-muted text-sm font-medium">{label}</dt>
+            <dd className="mt-2 text-3xl font-semibold tabular-nums sm:text-4xl">{formatter.format(value)}</dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  );
+}
+
+export default function AccountOverview({ analytics = false }: { analytics?: boolean }) {
+  const router = useRouter();
+  const [state, setState] = useState<State>({ status: "loading" });
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+
+    async function load() {
+      try {
+        const { data: { session } } = await getSupabase().auth.getSession();
+        if (controller.signal.aborted) return;
+        if (!session) {
+          router.replace("/login");
+          return;
+        }
+
+        const response = await fetch("/api/merchant/overview", {
+          headers: { Authorization: `Bearer ${session.access_token}` },
+          cache: "no-store",
+          signal: controller.signal,
+        });
+        const result = await response.json();
+        if (controller.signal.aborted) return;
+        if (response.status === 401) {
+          router.replace("/login");
+          return;
+        }
+        if (!response.ok) {
+          setState({ status: "error", message: result.error ?? "Account data unavailable." });
+          return;
+        }
+        const data = result as Overview;
+        if (data.isOwner && !analytics) {
+          router.replace("/admin");
+          return;
+        }
+        setState({ status: "ready", data });
+      } catch {
+        if (!controller.signal.aborted) {
+          setState({ status: "error", message: "Account data could not be loaded. Please try again." });
+        }
+      }
+    }
+
+    void load();
+    return () => controller.abort();
+  }, [analytics, attempt, router]);
+
+  const data = state.status === "ready" ? state.data : null;
+  const plateHref = data?.plateSlug ? `/biz/${encodeURIComponent(data.plateSlug)}` : null;
+  const plateEditorHref = plateHref ? "/edit-connect-plate" : "/connect-plate";
+  const plateActions = (
+    <div className="flex flex-wrap gap-2">
+      <Link href={plateEditorHref} className="portal-button">{plateHref ? "Edit Connect Plate" : "Set up Connect Plate"}</Link>
+      {plateHref && <Link href={plateHref} className="portal-button" target="_blank" rel="noopener noreferrer">Open public page <span aria-hidden="true">↗</span></Link>}
+    </div>
+  );
+
+  return (
+    <main className="portal-workspace">
+      <div className="portal-container space-y-8">
+        <header className="flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <h1 className="portal-heading">{analytics ? "Connect Plate analytics" : "Merchant dashboard"}</h1>
+            {data?.businessName && <p className="portal-muted mt-2 text-lg">{data.businessName}</p>}
+          </div>
+          {data && (analytics ? plateActions : (
+            <Link href="/ad-request" className="portal-button portal-button-primary">Submit ad request</Link>
+          ))}
+        </header>
+
+        {state.status === "loading" && (
+          <section className="portal-panel p-5 sm:p-7" role="status">
+            <p className="portal-muted">Loading your account…</p>
+          </section>
+        )}
+
+        {state.status === "error" && (
+          <section className="portal-panel space-y-4 p-5 sm:p-7" role="alert">
+            <p>{state.message}</p>
+            <button className="portal-button" onClick={() => { setState({ status: "loading" }); setAttempt(value => value + 1); }}>Retry</button>
+          </section>
+        )}
+
+        {data && analytics && (
+          <>
+            <Statistics heading="Recorded activity" stats={[
+              { label: "Page views", value: data.counts.views },
+              { label: "Website clicks", value: data.counts.website },
+              { label: "Review link clicks", value: data.counts.reviews },
+              { label: "Facebook clicks", value: data.counts.facebook },
+              { label: "Instagram clicks", value: data.counts.instagram },
+              { label: "Phone link clicks", value: data.counts.phone },
+            ]} />
+            <p className="portal-muted max-w-2xl text-sm">All-time activity for your business. Page views and link clicks can include repeat visits and automated traffic and exclude screen-ad impressions.</p>
+            {data.isOwner && <Link className="portal-button" href="/admin">Owner dashboard</Link>}
+          </>
+        )}
+
+        {data && !analytics && (
+          <>
+            <Statistics heading="Advertising activity" stats={[
+              { label: "Ad requests", value: data.counts.requests },
+              { label: "Approved ads", value: data.counts.approved },
+              { label: "Running ads", value: data.counts.running },
+            ]} />
+            <div className="grid gap-4 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
+              <section className="portal-panel space-y-4 p-5 sm:p-6">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-xl font-semibold">Connect Plate</h2>
+                  {plateHref && <Link className="font-semibold text-blue-300 hover:underline" href="/analytics">View analytics</Link>}
+                </div>
+                {plateHref ? (
+                  <dl className="grid grid-cols-3 gap-3 border-y border-slate-700 py-4">
+                    {[
+                      ["Page views", data.counts.views],
+                      ["Website clicks", data.counts.website],
+                      ["Review clicks", data.counts.reviews],
+                    ].map(([label, value]) => (
+                      <div key={label}>
+                        <dt className="portal-muted text-xs sm:text-sm">{label}</dt>
+                        <dd className="mt-1 text-2xl font-semibold tabular-nums">{formatter.format(Number(value))}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                ) : (
+                  <p className="portal-muted">Create a page that puts your business links and customer reviews within reach.</p>
+                )}
+                {plateActions}
+              </section>
+              <section className="portal-panel space-y-4 p-5 sm:p-6">
+                <h2 className="text-xl font-semibold">Advertising enrollment</h2>
+                <p className="inline-flex rounded-full border border-blue-400/30 bg-blue-950 px-3 py-1.5 text-sm font-medium text-blue-100">
+                  {data.enrollmentStatus ? enrollmentLabels[data.enrollmentStatus] ?? data.enrollmentStatus.replaceAll("_", " ") : "No paid enrollment"}
+                </p>
+                <p className="portal-muted">View payment information and manage your renewal preferences.</p>
+                <Link className="portal-button" href="/billing">Manage billing</Link>
+              </section>
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <section className="portal-panel p-5 sm:p-6">
+                <h2 className="text-lg font-semibold">Advertisement timeline</h2>
+                <p className="portal-muted mt-2 mb-4">Track your requests and review proofs when they’re ready.</p>
+                <Link className="portal-button" href="/ad-timeline">Review ad timeline</Link>
+              </section>
+              <section className="portal-panel p-5 sm:p-6">
+                <h2 className="text-lg font-semibold">Agreements and documents</h2>
+                <p className="portal-muted mt-2 mb-4">Open or download the documents shared with your business.</p>
+                <Link className="portal-button" href="/documents">View documents</Link>
+              </section>
+            </div>
+          </>
+        )}
+      </div>
+    </main>
+  );
 }

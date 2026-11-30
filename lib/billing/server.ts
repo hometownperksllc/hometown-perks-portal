@@ -1,9 +1,10 @@
 import 'server-only';
 import { createClient } from '@supabase/supabase-js';
 import { SquareClient, SquareEnvironment } from 'square';
+import { legacySupabaseRole, publicSupabaseConfig } from '../supabase-config';
 export function database() {
  const url=process.env.NEXT_PUBLIC_SUPABASE_URL, key=process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY;
- if(!url || !key || key.startsWith('sb_publishable_')) throw new Error('Billing database is not configured');
+ if(!url || !key || (!key.startsWith('sb_secret_') && legacySupabaseRole(key) !== 'service_role')) throw new Error('Billing database is not configured');
  return createClient(url,key,{auth:{persistSession:false,autoRefreshToken:false}});
 }
 export function squareEnvironment() {
@@ -17,10 +18,12 @@ export function square() {
  return new SquareClient({token,environment:mode==='production'?SquareEnvironment.Production:SquareEnvironment.Sandbox});
 }
 export async function userFor(request:Request) {
- const token=request.headers.get('authorization')?.match(/^Bearer (.+)$/)?.[1];
+ const token=request.headers.get('authorization')?.match(/^Bearer ([^\s,]+)$/i)?.[1];
  if(!token) return null;
- const {data,error}=await database().auth.getUser(token);
- return error || !data.user?.email_confirmed_at ? null : data.user;
+ const {url,key}=publicSupabaseConfig();
+ const auth=createClient(url,key,{auth:{persistSession:false,autoRefreshToken:false,detectSessionInUrl:false}}).auth;
+ const {data,error}=await auth.getUser(token);
+ return error || !data.user?.email_confirmed_at || data.user.is_anonymous ? null : data.user;
 }
 export async function settings() {
  const {data,error}=await database().from('enrollment_settings').select('*').eq('id',true).single();

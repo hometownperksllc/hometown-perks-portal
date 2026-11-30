@@ -1,13 +1,161 @@
 'use client';
-import {useEffect,useState,type FormEvent} from 'react';
-import Link from 'next/link';
-import {documentRequest,openDocument,type MerchantDocument} from '@/lib/documents/client';
-type Merchant={id:string;businessName:string|null;email:string|null;accountLinked:boolean};
-export default function AdminDocumentsPage(){
- const [merchants,setMerchants]=useState<Merchant[]>([]),[merchantId,setMerchantId]=useState(''),[documents,setDocuments]=useState<MerchantDocument[]>([]),[message,setMessage]=useState('Checking owner access…'),[busy,setBusy]=useState(false),[loaded,setLoaded]=useState(false),[attempt,setAttempt]=useState(0);
- useEffect(()=>{let active=true;documentRequest('/api/admin/documents'+(merchantId?`?merchantId=${encodeURIComponent(merchantId)}`:'')).then(result=>{if(active){setMerchants(result.merchants);setDocuments(result.documents);setLoaded(true);setMessage('');}}).catch(error=>{if(active){setLoaded(false);setMessage(error.message);}});return()=>{active=false;};},[merchantId,attempt]);
- const selected=merchants.find(m=>m.id===merchantId);
- async function upload(event:FormEvent<HTMLFormElement>){event.preventDefault();const form=event.currentTarget,fields=new FormData(form),file=fields.get('file');if(!(file instanceof File)||file.size>3*1024*1024){setMessage('Choose a PDF no larger than 3 MB.');return;}setBusy(true);setMessage('Uploading the document…');try{fields.set('merchantId',merchantId);await documentRequest('/api/admin/documents',fields);const result=await documentRequest(`/api/admin/documents?merchantId=${encodeURIComponent(merchantId)}`);setDocuments(result.documents);form.reset();setMessage('Document uploaded and attached to this merchant.');}catch(error){setMessage(error instanceof Error?error.message:'Upload unavailable.');}finally{setBusy(false);}}
- async function open(id:string,download:boolean){setBusy(true);try{await openDocument(id,download);}catch(error){setMessage(error instanceof Error?error.message:'Unable to open document.');}finally{setBusy(false);}}
- return <main className="min-h-screen bg-slate-950 text-white p-6 sm:p-10"><div className="max-w-3xl mx-auto py-8"><Link className="text-blue-300" href="/admin">Merchant Management</Link><h1 className="text-3xl font-bold my-6">Merchant Agreements &amp; Documents</h1><p className="text-slate-300">Upload the finalized signed PDF from Square to the correct merchant. The merchant can view and download it after signing in. Uploading does not activate advertising or change billing.</p>{message&&<p role="status" className="my-5">{message}</p>}<label className="block my-6">Merchant<select value={merchantId} disabled={busy||!loaded} onChange={e=>{setMerchantId(e.target.value);setDocuments([]);setLoaded(false);setMessage('Loading merchant documents…');}} className="block bg-slate-800 rounded p-3 w-full mt-2"><option value="">Select a merchant</option>{merchants.map(m=><option key={m.id} value={m.id}>{m.businessName||'Unnamed merchant'}{m.email?` — ${m.email}`:''}</option>)}</select></label>{selected&&<><p className="mb-5">Selected: <strong>{selected.businessName||'Unnamed merchant'}</strong>{selected.email?` · ${selected.email}`:''}</p>{!selected.accountLinked&&<p className="my-5 rounded bg-amber-950 p-4">This merchant does not have a linked portal login yet. You can save documents now; they become available after the merchant’s login is linked.</p>}<form onSubmit={event=>void upload(event)} className="bg-slate-800 rounded-xl p-6"><label className="block mb-5">Document title<input name="title" required maxLength={160} placeholder="Signed advertising agreement" className="block bg-slate-900 rounded p-3 w-full mt-2"/></label><label className="block mb-5">Signed PDF (up to 3 MB)<input type="file" name="file" required accept="application/pdf,.pdf" className="block mt-3 w-full"/></label><label className="block mb-5"><input type="checkbox" required/> I verified this document belongs to the selected merchant and is the copy I want them to access.</label><button disabled={busy||!loaded} className="bg-blue-600 rounded px-5 py-3 disabled:opacity-50">{busy?'Working…':'Upload to merchant account'}</button></form><h2 className="text-2xl font-semibold my-6">Attached documents</h2>{loaded&&!documents.length&&<p>No documents attached yet.</p>}{documents.map(d=><section key={d.id} className="bg-slate-800 rounded-xl p-5 my-4"><h3 className="text-xl">{d.title}</h3><p className="text-slate-300 my-3">{d.file_name} · Added {new Date(d.created_at).toLocaleDateString()}</p><button disabled={busy} className="bg-blue-600 rounded p-3 mr-3 disabled:opacity-50" onClick={()=>void open(d.id,false)}>View PDF</button><button disabled={busy} className="border rounded p-3 disabled:opacity-50" onClick={()=>void open(d.id,true)}>Download PDF</button></section>)}</>}<button disabled={busy} className="text-blue-300 underline my-5 disabled:opacity-50" onClick={()=>{setMessage('Refreshing…');setAttempt(n=>n+1);}}>Refresh documents</button></div></main>;
+
+import { useEffect, useState, type FormEvent } from 'react';
+import DocumentList from '@/app/documents/DocumentList';
+import { documentRequest, openDocument, type MerchantDocument } from '@/lib/documents/client';
+import { DOCUMENT_LIMIT } from '@/lib/documents/files';
+
+type Merchant = { id: string; businessName: string | null; email: string | null; accountLinked: boolean };
+type Result = { merchants: Merchant[]; documents: MerchantDocument[] };
+const endpoint = '/api/admin/documents';
+
+export default function AdminDocumentsPage() {
+  const [result, setResult] = useState<Result | null>(null);
+  const [merchantId, setMerchantId] = useState('');
+  const [loadedMerchant, setLoadedMerchant] = useState('');
+  const [message, setMessage] = useState('Checking owner access…');
+  const [error, setError] = useState('');
+  const [uploading, setUploading] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    const url = merchantId ? endpoint + '?merchantId=' + encodeURIComponent(merchantId) : endpoint;
+    documentRequest<Result>(url).then(data => {
+      if (active) {
+        setResult(data);
+        setLoadedMerchant(merchantId);
+      }
+    }).catch(error => {
+      if (active) setError(error.message);
+    }).finally(() => {
+      if (active) {
+        setLoading(false);
+        setMessage(current => current.endsWith('…') ? '' : current);
+      }
+    });
+    return () => { active = false; };
+  }, [merchantId, attempt]);
+
+  const selected = result?.merchants.find(merchant => merchant.id === merchantId);
+  const busy = uploading || Boolean(busyId) || loading;
+
+  async function upload(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selected) return;
+    const form = event.currentTarget;
+    const fields = new FormData(form);
+    const file = fields.get('file');
+    if (!(file instanceof File) || !file.size || file.size > DOCUMENT_LIMIT) {
+      setError('Choose a PDF no larger than 3 MB.');
+      return;
+    }
+    setUploading(true);
+    setMessage('Uploading the document…');
+    setError('');
+    try {
+      fields.set('merchantId', selected.id);
+      await documentRequest(endpoint, fields);
+      form.reset();
+      setMessage('Document uploaded and attached to this merchant.');
+      setLoading(true);
+      setAttempt(current => current + 1);
+    } catch (error) {
+      setMessage('');
+      setError(error instanceof Error ? error.message : 'Upload unavailable.');
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  async function open(id: string, download: boolean) {
+    setBusyId(id);
+    setMessage(download ? 'Preparing download…' : 'Opening the document…');
+    setError('');
+    try {
+      await openDocument(id, download);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'Unable to open document.');
+    } finally {
+      setBusyId(null);
+      setMessage('');
+    }
+  }
+
+  return (
+    <main className="portal-container py-8 sm:py-12">
+      <div className="space-y-6">
+        <header>
+          <h1 className="text-3xl font-bold text-white">Merchant Agreements &amp; Documents</h1>
+          <p className="mt-2 text-slate-300">Attach finalized signed PDFs to merchant accounts for private access.</p>
+        </header>
+        {message && <p role="status" className="text-blue-200">{message}</p>}
+        {error && (
+          <div className="portal-panel flex flex-wrap items-center justify-between gap-3 p-4">
+            <p role="alert" className="text-rose-200">{error}</p>
+            <button type="button" className="portal-button" disabled={busy} onClick={() => {
+              setError('');
+              setLoading(true);
+              setMessage('Loading merchant documents…');
+              setAttempt(current => current + 1);
+            }}>Refresh documents</button>
+          </div>
+        )}
+        <div className="grid gap-6 lg:grid-cols-[minmax(0,26rem)_minmax(0,1fr)]">
+          <div className="portal-panel space-y-5 self-start p-5 sm:p-6">
+            <label htmlFor="document-merchant" className="block text-sm font-medium text-slate-200">Merchant</label>
+            <select id="document-merchant" className="portal-field block w-full" disabled={busy || !result}
+              value={merchantId} onChange={event => {
+                setMerchantId(event.target.value);
+                setLoading(true);
+                setError('');
+                setMessage('Loading merchant documents…');
+              }}>
+              <option value="">Select a merchant</option>
+              {result?.merchants.map(merchant => (
+                <option key={merchant.id} value={merchant.id}>
+                  {merchant.businessName || 'Unnamed merchant'}{merchant.email ? ' — ' + merchant.email : ''}
+                </option>
+              ))}
+            </select>
+            {result?.merchants.length === 0 && <p className="text-sm text-slate-300">No merchant accounts are available.</p>}
+            {selected && <>
+              {!selected.accountLinked && (
+                <p className="rounded-lg border border-amber-800 bg-amber-950/40 p-3 text-sm text-amber-100">
+                  This merchant can access the documents after their portal login is linked.
+                </p>
+              )}
+              <form key={merchantId} onSubmit={event => void upload(event)} className="space-y-4">
+                <label className="block text-sm font-medium text-slate-200">
+                  Document title
+                  <input name="title" required maxLength={160} placeholder="Signed advertising agreement" className="portal-field mt-2 block w-full" />
+                </label>
+                <label className="block text-sm font-medium text-slate-200">
+                  Signed PDF (up to 3 MB)
+                  <input type="file" name="file" accept="application/pdf,.pdf" required
+                    className="portal-field mt-2 block w-full file:mr-3 file:rounded-md file:border-0 file:bg-blue-600 file:px-3 file:py-1.5 file:font-semibold file:text-white hover:file:bg-blue-500" />
+                </label>
+                <label className="flex items-start gap-3 text-sm text-slate-200">
+                  <input type="checkbox" name="confirmMerchant" value="yes" className="mt-0.5 accent-blue-500" required />
+                  <span>I verified this document belongs to the selected merchant and is the copy I want them to access.</span>
+                </label>
+                <button className="portal-button portal-button-primary" disabled={busy || loadedMerchant !== merchantId}>
+                  {uploading ? 'Uploading…' : 'Upload to merchant account'}
+                </button>
+              </form>
+            </>}
+          </div>
+          <section className="space-y-4" aria-labelledby="attached-documents">
+            <h2 id="attached-documents" className="text-xl font-semibold text-white">Attached documents</h2>
+            {selected && loadedMerchant === merchantId && result
+              ? <DocumentList documents={result.documents} emptyMessage="No documents attached to this merchant yet."
+                busyId={busyId} disabled={busy} titleLevel="h3" onOpen={(id, download) => void open(id, download)} />
+              : <p className="portal-panel p-5 text-slate-300">{loading ? 'Loading documents…' : 'Select a merchant to view their documents.'}</p>}
+          </section>
+        </div>
+      </div>
+    </main>
+  );
 }

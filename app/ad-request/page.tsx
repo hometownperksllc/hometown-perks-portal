@@ -1,342 +1,174 @@
 "use client";
 
-import { useState, useEffect, type FormEvent } from "react";
+import Link from "next/link";
+import { useEffect, useState, type ChangeEvent, type FormEvent } from "react";
+import styles from "@/app/components/advertising.module.css";
+import { AD_ATTACHMENT_LIMIT, AD_FILE_ACCEPT, AD_TEXT_LIMIT, createAdUploadPath, validateAdUpload } from "@/lib/ad-workflow";
 import { getSupabase } from "@/lib/supabase";
 
+type Account = { kind: "loading" | "signed-out" | "unconfigured" | "error" } | { kind: "ready"; businessName: string };
+type Attachment = { id: string; file: File };
+type Submission = { id: string; title: string; notes: string; files: string[] };
+
+async function getAccount(): Promise<Account> {
+  const supabase = getSupabase();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return { kind: "signed-out" };
+  const { data, error } = await supabase.from("merchants").select("business_name").eq("user_id", user.id).maybeSingle();
+  if (error) return { kind: "error" };
+  return data?.business_name ? { kind: "ready", businessName: data.business_name } : { kind: "unconfigured" };
+}
+
+async function discardAttachments(paths: string[]) {
+  if (paths.length) await getSupabase().storage.from("ad-request-files").remove(paths).catch(() => undefined);
+}
+
 export default function AdRequestPage() {
-  const [businessName, setBusinessName] = useState("");
+  const [account, setAccount] = useState<Account>({ kind: "loading" });
+  const [title, setTitle] = useState("");
   const [notes, setNotes] = useState("");
-  const [status, setStatus] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [files, setFiles] = useState<FileList | null>(null);
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [sending, setSending] = useState(false);
+  const [staged, setStaged] = useState<Submission | null>(null);
+  const [sent, setSent] = useState(false);
+  const [error, setError] = useState("");
+  const [fileError, setFileError] = useState("");
 
   useEffect(() => {
-    async function loadMerchant() {
-      const {
-        data: { session },
-      } = await getSupabase().auth.getSession();
-
-      if (!session?.user?.email) return;
-
-      const { data } = await getSupabase()
-        .from("merchants")
-        .select("business_name")
-        .eq("user_id", session.user.id)
-        .single();
-
-      if (data?.business_name) {
-        setBusinessName(data.business_name);
-      }
-    }
-
-    loadMerchant();
+    let active = true;
+    void getAccount().then((result) => {
+      if (active) setAccount(result);
+    }).catch(() => {
+      if (active) setAccount({ kind: "error" });
+    });
+    return () => { active = false; };
   }, []);
 
-  async function submitRequest(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault();
+  function chooseAttachments(event: ChangeEvent<HTMLInputElement>) {
+    const selected = Array.from(event.target.files ?? []);
+    event.target.value = "";
+    const valid = selected.filter((file) => validateAdUpload(file) === null);
+    if (valid.length < selected.length) setFileError("Only JPG, PNG, WebP or PDF files up to 10 MB were added.");
+    else if (attachments.length + valid.length > AD_ATTACHMENT_LIMIT) setFileError(`Each request can include up to ${AD_ATTACHMENT_LIMIT} files.`);
+    else setFileError("");
 
-    setLoading(true);
-    setStatus("");
+    const additions = valid.slice(0, AD_ATTACHMENT_LIMIT - attachments.length).map((file) => ({ id: crypto.randomUUID(), file }));
+    setAttachments((current) => [...current, ...additions]);
+  }
 
-    const {
-      data: { session },
-    } = await getSupabase().auth.getSession();
-
-    if (!session?.user) {
-      setStatus("You must be logged in.");
-      setLoading(false);
+  async function submitRequest(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (sending) return;
+    setSent(false);
+    setError("");
+    if (!notes.trim() && !attachments.length) {
+      setError("Add advertisement instructions or attach a file.");
       return;
     }
-
-    const uploadedFiles: string[] = [];
-
-    if (files && files.length > 0) {
-      for (const file of Array.from(files)) {
-        const fileName = `${session.user.id}/${crypto.randomUUID()}-${file.name.replace(/[^a-zA-Z0-9.-]/g, "_")}`;
-
-        const { error: uploadError } = await getSupabase().storage
-          .from("ad-request-files")
-          .upload(fileName, file);
-
-        if (uploadError) { setStatus('Unable to upload your file. Use a JPG, PNG, WebP or PDF under 10 MB.'); setLoading(false); return; }
-        uploadedFiles.push(fileName);
+    setSending(true);
+    try {
+      const supabase = getSupabase();
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session) {
+        setError("Your session expired. Sign in again before submitting a request.");
+        return;
       }
-    }
+      let submission = staged;
+      if (!submission) {
+        submission = { id: crypto.randomUUID(), title: title.trim(), notes: notes.trim(), files: [] };
+        try {
+          for (const { file } of attachments) {
+            const path = createAdUploadPath(session.user.id, file.name, submission.id);
+            const { error: uploadError } = await supabase.storage.from("ad-request-files").upload(path, file);
+            if (uploadError) throw uploadError;
+            submission.files.push(path);
+          }
+        } catch {
+          await discardAttachments(submission.files);
+          setError("An attachment could not be uploaded. Check the files and try again.");
+          return;
+        }
+        setStaged(submission);
+      }
 
-    const { error } = await getSupabase().from("ad_requests").insert([
-      {
-        business_name: businessName,
-        user_id: session.user.id,
-        promotion_details: notes,
-        request_month: new Date().toISOString().slice(0, 7),
-        uploaded_files: uploadedFiles,
-      },
-    ]);
+      const response = await fetch("/api/merchant/ad-requests", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.access_token}` },
+        body: JSON.stringify(submission),
+      });
+      if (!response.ok) {
+        if (response.status < 500) {
+          setStaged(null);
+          await discardAttachments(submission.files);
+        }
+        const result = await response.json().catch(() => null) as { error?: string } | null;
+        setError(result?.error || "Unable to submit your advertisement request. Try again.");
+        return;
+      }
 
-    if (error) {
-      setStatus(error.message);
-    } else {
-      setStatus("Ad request submitted successfully.");
+      setStaged(null);
+      setTitle("");
       setNotes("");
-      setFiles(null);
+      setAttachments([]);
+      setFileError("");
+      setSent(true);
+    } catch {
+      setError("Unable to confirm your advertisement request. Try again to check its status.");
+    } finally {
+      setSending(false);
     }
-
-    setLoading(false);
   }
 
   return (
-    <main
-      style={{
-        minHeight: "100vh",
-        background:
-          "linear-gradient(135deg,#020617 0%,#071a52 45%,#0b1f66 100%)",
-        padding: "40px",
-        color: "white",
-        fontFamily: "Arial",
-      }}
-    >
-      <div
-        style={{
-          maxWidth: "900px",
-          margin: "0 auto",
-          background: "rgba(255,255,255,0.05)",
-          borderRadius: "30px",
-          padding: "50px",
-          border: "1px solid rgba(255,255,255,0.08)",
-          backdropFilter: "blur(14px)",
-          boxShadow: "0 25px 80px rgba(0,0,0,.35)",
-        }}
-      >
-        <div
-          style={{
-            color: "#60a5fa",
-            letterSpacing: "2px",
-            textTransform: "uppercase",
-            fontWeight: 700,
-            marginBottom: "12px",
-          }}
-        >
-          Merchant Portal
-        </div>
-
-        <h1
-          style={{
-            fontSize: "58px",
-            marginTop: 0,
-            marginBottom: "10px",
-            fontWeight: 800,
-          }}
-        >
-          Submit Ad Request
-        </h1>
-
-        <p
-          style={{
-            color: "#c7d2fe",
-            marginBottom: "40px",
-            fontSize: "18px",
-            lineHeight: 1.6,
-          }}
-        >
-          Upload photos, logos, specials, or information you want included in
-          your TV advertising slide.
-        </p>
-
-        <form
-          onSubmit={submitRequest}
-          style={{
-            display: "flex",
-            flexDirection: "column",
-            gap: "24px",
-          }}
-        >
+    <main className="portal-workspace">
+      <div className={`portal-container ${styles.workspace} ${styles.requestWorkspace}`}>
+        <header className={styles.header}>
           <div>
-            <label style={labelStyle}>Business Name</label>
-
-            <input
-              value={businessName}
-              readOnly
-              style={{
-                ...inputStyle,
-                opacity: 0.9,
-                cursor: "not-allowed",
-              }}
-            />
+            <h1>Submit an ad request</h1>
+            <p>Share what you want to advertise and upload the photos, logos or documents the design team should use.</p>
           </div>
-
-<div>
-  <label style={labelStyle}>Upload Images or PDFs</label>
-
-  <label
-    htmlFor="file-upload"
-    style={{
-      display: "flex",
-      alignItems: "center",
-      justifyContent: "center",
-      gap: "12px",
-      width: "100%",
-      padding: "22px",
-      borderRadius: "20px",
-      border: "2px dashed rgba(96,165,250,0.45)",
-      background: "rgba(255,255,255,0.04)",
-      cursor: "pointer",
-      transition: "0.2s ease",
-      color: "#dbeafe",
-      fontWeight: 600,
-      fontSize: "16px",
-    }}
-  >
-    📁 Click to Upload Files
-  </label>
-
-  <input
-    id="file-upload"
-    type="file"
-    multiple
-    accept=".jpg,.jpeg,.png,.webp,.pdf"
-onChange={(e) => {
-  const selectedFiles = e.target.files;
-
-  if (!selectedFiles) return;
-
-  const allowedTypes = [
-    "image/jpeg",
-    "image/png",
-    "image/webp",
-    "application/pdf",
-  ];
-
-  const validFiles = Array.from(selectedFiles).filter((file) =>
-    allowedTypes.includes(file.type) && file.size > 0 && file.size <= 10 * 1024 * 1024
-  );
-
-  if (validFiles.length !== selectedFiles.length) {
-    alert("Choose JPG, PNG, WebP or PDF files, each no larger than 10 MB.");
-  }
-
-  const dataTransfer = new DataTransfer();
-
-  if (files) {
-    Array.from(files).forEach((file) => {
-      dataTransfer.items.add(file);
-    });
-  }
-
-  validFiles.forEach((file) => {
-    dataTransfer.items.add(file);
-  });
-
-  setFiles(dataTransfer.files);
-
-  e.target.value = "";
-}}
-  />
-
-  {files && files.length > 0 && (
-    <div
-      style={{
-        marginTop: "16px",
-        display: "flex",
-        flexDirection: "column",
-        gap: "8px",
-      }}
-    >
-      {Array.from(files).map((file, index) => (
-        <div
-          key={index}
-          style={{
-            background: "rgba(255,255,255,0.05)",
-            padding: "12px 16px",
-            borderRadius: "14px",
-            color: "#c7d2fe",
-            fontSize: "14px",
-          }}
-        >
-          ✅ {file.name}
-        </div>
-      ))}
-    </div>
-  )}
-
-  <p
-    style={{
-      color: "#93c5fd",
-      fontSize: "14px",
-      marginTop: "14px",
-      opacity: 0.85,
-      lineHeight: 1.5,
-    }}
-  >
-    Supported files: JPG, PNG, WebP and PDF, up to 10 MB per file.
-    Multiple uploads are allowed.
-  </p>
-</div>
-
-          <div>
-            <label style={labelStyle}>Advertisement Instructions</label>
-
-            <textarea
-              placeholder="Example: Please promote our Mother’s Day flower arrangements and mention free delivery this weekend..."
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              rows={8}
-              style={{
-                ...inputStyle,
-                resize: "vertical",
-              }}
-            />
-          </div>
-
-          <button
-            type="submit"
-            disabled={loading}
-            style={{
-              background:
-                "linear-gradient(135deg,#2563eb 0%,#3b82f6 100%)",
-              border: "none",
-              color: "white",
-              padding: "20px",
-              borderRadius: "18px",
-              fontWeight: 700,
-              cursor: "pointer",
-              fontSize: "18px",
-              boxShadow: "0 12px 30px rgba(37,99,235,.35)",
-            }}
-          >
-            {loading ? "Submitting..." : "Submit Advertisement Request"}
-          </button>
-
-          {status && (
-            <div
-              style={{
-                marginTop: "10px",
-                color: "#93c5fd",
-                fontWeight: 600,
-              }}
-            >
-              {status}
+          <Link href="/ad-timeline" className="portal-button">View ad timeline</Link>
+        </header>
+        {account.kind === "loading" && <p className={`portal-panel ${styles.panel}`} role="status">Loading your merchant account…</p>}
+        {account.kind === "signed-out" && <div className={`portal-panel ${styles.panel}`}><p>Sign in to submit an ad request.</p><Link className="portal-button portal-button-primary" href="/login">Sign in</Link></div>}
+        {account.kind === "unconfigured" && <div className={`portal-panel ${styles.panel}`}><p>Complete your merchant account setup before requesting an advertisement.</p><Link className="portal-button" href="/dashboard">Back to dashboard</Link></div>}
+        {account.kind === "error" && <p className={`portal-panel ${styles.panel}`} role="alert">Unable to load the merchant account. Refresh this page to try again.</p>}
+        {sent && <div className={styles.notice} role="status">Your advertisement request was submitted. <Link href="/ad-timeline">Track the request</Link></div>}
+        {account.kind === "ready" && <form className={`portal-panel ${styles.panel} ${styles.form}`} onSubmit={submitRequest}>
+          <div className={styles.fieldsGrid}>
+            <div className={styles.field}>
+              <label htmlFor="ad-business">Business name</label>
+              <input id="ad-business" className="portal-field" value={account.businessName} readOnly />
             </div>
-          )}
-        </form>
+            <div className={styles.field}>
+              <label htmlFor="ad-title">Promotion title <span>(optional)</span></label>
+              <input id="ad-title" className="portal-field" value={title} onChange={(event) => setTitle(event.target.value)} maxLength={160} disabled={sending || Boolean(staged)} />
+            </div>
+          </div>
+          <div className={styles.field}>
+            <label htmlFor="ad-notes">Advertisement instructions</label>
+            <textarea id="ad-notes" className="portal-field" rows={5} value={notes} onChange={(event) => setNotes(event.target.value)} maxLength={AD_TEXT_LIMIT} disabled={sending || Boolean(staged)} placeholder="Share the offer, dates and wording you’d like on the slide." />
+          </div>
+          <div className={styles.field}>
+            <label className={styles.uploadControl} htmlFor="ad-files" data-disabled={sending || Boolean(staged)}>
+              <span>Upload images or PDFs</span>
+              <input id="ad-files" className="sr-only" type="file" multiple accept={AD_FILE_ACCEPT} onChange={chooseAttachments} aria-describedby="ad-file-help" disabled={sending || Boolean(staged)} />
+            </label>
+            <p className={styles.small} id="ad-file-help">JPG, PNG, WebP or PDF. Up to 10 MB per file and {AD_ATTACHMENT_LIMIT} files per request.</p>
+            {fileError && <p className={styles.error} role="alert">{fileError}</p>}
+            {attachments.length > 0 && <ul className={styles.attachments}>
+              {attachments.map(({ id, file }) => <li key={id}>
+                <span>{file.name}</span>
+                <button className="portal-button" type="button" aria-label={`Remove ${file.name}`} disabled={sending || Boolean(staged)} onClick={() => setAttachments((current) => current.filter((entry) => entry.id !== id))}>Remove</button>
+              </li>)}
+            </ul>}
+          </div>
+          {error && <p className={styles.error} role="alert">{error}</p>}
+          <div className={styles.actions}>
+            <button className="portal-button portal-button-primary" type="submit" disabled={sending}>{sending ? "Submitting…" : staged ? "Retry submission" : "Submit advertisement request"}</button>
+          </div>
+        </form>}
       </div>
     </main>
   );
 }
-
-const labelStyle = {
-  display: "block",
-  marginBottom: "10px",
-  fontWeight: 600,
-  color: "#dbeafe",
-};
-
-const inputStyle = {
-  width: "100%",
-  padding: "18px",
-  borderRadius: "18px",
-  border: "1px solid rgba(255,255,255,0.08)",
-  background: "rgba(255,255,255,0.05)",
-  color: "white",
-  fontSize: "16px",
-  outline: "none",
-};

@@ -24,3 +24,59 @@ test('merchant document list always filters by the verified login, never a suppl
 test('PDF validation rejects oversized and non-PDF bytes and filenames cannot create storage paths',()=>{
  assert.equal(files.validPdf(Buffer.from('<html>private</html>')),false);assert.equal(files.validPdf(Buffer.from('%PDF-1.7\n')),true);assert.equal(files.validPdf(Buffer.alloc(files.DOCUMENT_LIMIT+1)),false);assert.ok(!files.documentName('../../signed contract.pdf').includes('/'));
 });
+
+function uploadRequest({ confirmed = true, content = '%PDF-1.7\n', type = 'application/octet-stream' } = {}) {
+ const form = new FormData();
+ form.set('merchantId', id);
+ form.set('title', ' Signed synthetic agreement ');
+ if (confirmed) form.set('confirmMerchant', 'yes');
+ form.set('file', new File([content], 'signed.pdf', { type }));
+ return new Request('https://portal.example.test/api/admin/documents', { method: 'POST', body: form });
+}
+
+test('document upload requires the merchant confirmation and PDF contents before storage', async () => {
+ const api = load('app/api/admin/documents/route.ts', {
+  '@/lib/billing/server': { adminFor: async () => ({ id: 'owner' }), database: () => assert.fail('Storage should remain untouched') },
+  '@/lib/documents/files': files,
+ });
+ const missing = await api.POST(uploadRequest({ confirmed: false }));
+ assert.equal(missing.status, 400);
+ assert.match((await missing.json()).error, /belongs to the selected merchant/);
+ const malformed = await api.POST(uploadRequest({ content: 'text instead of a PDF' }));
+ assert.equal(malformed.status, 400);
+});
+
+test('a document remains available when its metadata write committed before a response error', async () => {
+ let path, record, removed = false;
+ const db = {
+  from(table) {
+   return {
+    select() { return this; }, eq() { return this; },
+    maybeSingle: async () => ({ data: table === 'merchants' ? { id } : { id: record.id } }),
+    insert: async value => { record = value; return { error: new Error('connection expired') }; },
+   };
+  },
+  storage: { from(bucket) {
+   assert.equal(bucket, 'merchant-documents');
+   return {
+    upload: async (key, _bytes, options) => {
+     path = key;
+     assert.equal(options.contentType, 'application/pdf');
+     return {};
+    },
+    remove: async () => { removed = true; },
+   };
+  } },
+ };
+ const api = load('app/api/admin/documents/route.ts', {
+  '@/lib/billing/server': { adminFor: async () => ({ id: 'owner' }), database: () => db }, '@/lib/documents/files': files,
+ });
+ const response = await api.POST(uploadRequest());
+ assert.equal(response.status, 200);
+ assert.equal(response.headers.get('cache-control'), 'private, no-store');
+ assert.equal(record.title, 'Signed synthetic agreement');
+ assert.equal(record.merchant_id, id);
+ assert.equal(record.uploaded_by, 'owner');
+ assert.equal(path, id + '/' + record.id + '.pdf');
+ assert.equal(removed, false);
+});

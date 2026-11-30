@@ -1,17 +1,225 @@
 'use client';
-import {useEffect,useState,type FormEvent} from 'react';
-import {getSupabase} from '@/lib/supabase';
-type Offer={enabled:boolean;amountCents?:number;termsVersion?:string;termsText?:string;launchDeadline?:string;locations?:string[]};
-type Enrollment={status:string;launch_deadline:string;confirmed_locations:string[]};
-export default function EnrollmentPage(){
- const [offer,setOffer]=useState<Offer|null>(null),[email,setEmail]=useState(''),[password,setPassword]=useState(''),[signedIn,setSignedIn]=useState(false),[enrollment,setEnrollment]=useState<Enrollment|null>(null),[message,setMessage]=useState(''),[busy,setBusy]=useState(false),[accept,setAccept]=useState(false);
- async function refresh(){const {data:{session}}=await getSupabase().auth.getSession();setSignedIn(!!session);if(session){const r=await fetch('/api/enrollment/status',{headers:{Authorization:`Bearer ${session.access_token}`}});const data=await r.json();setEnrollment(data.enrollment??null);}}
- useEffect(()=>{fetch('/api/enrollment/config').then(r=>r.json()).then(setOffer).catch(()=>setOffer({enabled:false}));const {data}=getSupabase().auth.onAuthStateChange((_event,session)=>{setSignedIn(!!session);if(!session){setEnrollment(null);return;}fetch('/api/enrollment/status',{headers:{Authorization:`Bearer ${session.access_token}`}}).then(r=>r.json()).then(d=>setEnrollment(d.enrollment??null)).catch(()=>setMessage('Enrollment status is unavailable.'));});return()=>data.subscription.unsubscribe();},[]);
- async function account(event:FormEvent<HTMLFormElement>){event.preventDefault();setBusy(true);setMessage('');try{const button=(event.nativeEvent as SubmitEvent).submitter as HTMLButtonElement;if(button.value==='register'){const r=await fetch('/api/signup',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email,password})});const d=await r.json();setMessage(d.message??d.error);}else{const {error}=await getSupabase().auth.signInWithPassword({email,password});if(error)setMessage('Could not sign in. Check your email and password.');else await refresh();}}catch{setMessage('Account service is unavailable.');}finally{setBusy(false);}}
- async function checkout(event:FormEvent<HTMLFormElement>){event.preventDefault();setBusy(true);setMessage('');try{const fields=new FormData(event.currentTarget);const {data:{session}}=await getSupabase().auth.getSession();if(!session){setMessage('Sign in first.');return;}const r=await fetch('/api/enrollment/checkout',{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${session.access_token}`},body:JSON.stringify({businessName:fields.get('businessName'),contactName:fields.get('contactName'),phone:fields.get('phone'),acceptTerms:accept,termsVersion:offer?.termsVersion})});const d=await r.json();if(r.ok&&d.url)window.location.assign(d.url);else setMessage(d.error??'Checkout is unavailable.');}catch{setMessage('Checkout is unavailable.');}finally{setBusy(false);}}
- const style='block w-full rounded-lg bg-slate-800 border border-slate-600 p-3 mt-2 mb-5';
- return <main className="min-h-screen bg-slate-950 text-white p-6"><div className="max-w-2xl mx-auto py-10"><a href="https://www.hometownperksusa.com" className="text-blue-300">Hometown Perks</a><h1 className="text-3xl font-bold mt-6 mb-6">Advertiser Enrollment</h1>
- {!offer?<p>Loading enrollment availability…</p>:!offer.enabled?<><p>Paid enrollment is not open yet. We’re preparing our screen network for launch.</p><a className="inline-block mt-6 text-blue-300 underline" href="https://www.hometownperksusa.com/merchant-signup">Express interest</a></>:<><p className="mb-5">Pay $149 upfront for your first 30 calendar days of advertising. Your service period begins when your approved ad goes live. Later $149 monthly renewals require your separate authorization. This payment does not begin a recurring subscription.</p><p>Launch deadline: {offer.launchDeadline}</p><p className="mt-3">Contracted locations: {offer.locations?.join(', ')}</p>
- {!signedIn?<form onSubmit={account} className="mt-8"><label>Email<input className={style} type="email" required value={email} onChange={e=>setEmail(e.target.value)} autoComplete="email"/></label><label>Password<input className={style} type="password" required value={password} onChange={e=>setPassword(e.target.value)} autoComplete="current-password"/></label><button disabled={busy} value="login" className="bg-blue-600 p-3 rounded mr-4">Sign In</button><button disabled={busy} value="register" className="bg-slate-700 p-3 rounded">Create Account</button><p className="mt-3 text-sm">New accounts require a password of at least 12 characters and email confirmation before checkout.</p></form>:enrollment&&enrollment.status!=='awaiting_payment'?<div className="mt-8 border border-slate-700 p-5 rounded"><h2 className="text-xl">Enrollment status: {enrollment.status.replaceAll('_',' ')}</h2><p className="mt-3">Payment confirmation is separate from ad activation. Your ad does not start automatically when payment is received.</p><button className="mt-4 text-blue-300 underline" onClick={()=>void refresh()}>Refresh Status</button><a className="block mt-4 text-blue-300 underline" href="/dashboard">Merchant Dashboard</a><a className="block mt-4 text-blue-300 underline" href="/billing">Manage billing</a></div>:<form onSubmit={checkout} className="mt-8"><label>Business name<input name="businessName" required maxLength={150} className={style}/></label><label>Contact name<input name="contactName" required maxLength={150} className={style}/></label><label>Phone<input name="phone" type="tel" required maxLength={150} className={style}/></label><h2 className="text-xl font-semibold">Launch Terms</h2><div className="whitespace-pre-wrap border border-slate-700 rounded p-5 my-4">{offer.termsText}</div><label className="flex gap-3"><input type="checkbox" required checked={accept} onChange={e=>setAccept(e.target.checked)}/>I accept these launch terms and the $149 first-month advance payment.</label><button disabled={busy||!accept} className="bg-blue-600 disabled:opacity-50 p-4 rounded mt-6">Continue to Square — $149</button><p className="text-sm mt-4">Square processes your payment. Returning from checkout does not confirm payment; refresh this page to view its verified status.</p></form>}</>}
- {message&&<p role="status" className="mt-6 text-blue-200">{message}</p>}{enrollment&&!offer?.enabled&&<p className="mt-6">Your existing enrollment status: {enrollment.status.replaceAll('_',' ')}</p>}</div></main>;
+
+import { useEffect, useState, type FormEvent } from 'react';
+import Link from 'next/link';
+import type { Session } from '@supabase/supabase-js';
+import { getSupabase } from '@/lib/supabase';
+import { enrollmentStatusLabel } from '@/lib/billing/status';
+
+type Offer = { enabled: false } | {
+  enabled: true;
+  amountCents: number;
+  termsVersion: string;
+  termsText: string;
+  launchDeadline: string;
+  locations: string[];
+};
+type Enrollment = { status: string; launch_deadline: string; confirmed_locations: string[] };
+type Status = { userId: string; attempt: number; enrollment: Enrollment | null; error?: string };
+type Notice = { text: string; error?: boolean };
+const field = 'portal-field mt-2 block w-full';
+
+export default function EnrollmentPage() {
+  const [offer, setOffer] = useState<Offer | null>(null);
+  const [offerError, setOfferError] = useState(false);
+  const [session, setSession] = useState<Session | null | undefined>(undefined);
+  const [status, setStatus] = useState<Status | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [accept, setAccept] = useState(false);
+
+  useEffect(() => {
+    const abort = new AbortController();
+    fetch('/api/enrollment/config', { signal: abort.signal, cache: 'no-store' }).then(async response => {
+      if (!response.ok) throw new Error();
+      setOffer(await response.json());
+    }).catch(() => {
+      if (!abort.signal.aborted) setOfferError(true);
+    });
+    return () => abort.abort();
+  }, []);
+
+  useEffect(() => {
+    try {
+      const { data } = getSupabase().auth.onAuthStateChange((_event, nextSession) => setSession(nextSession));
+      return () => data.subscription.unsubscribe();
+    } catch {
+      queueMicrotask(() => setSession(null));
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!session) return;
+    const abort = new AbortController();
+    const userId = session.user.id;
+    fetch('/api/enrollment/status', {
+      headers: { Authorization: `Bearer ${session.access_token}` },
+      cache: 'no-store',
+      signal: abort.signal,
+    }).then(async response => {
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error ?? 'Enrollment status is unavailable.');
+      if (!abort.signal.aborted) setStatus({ userId, attempt, enrollment: result.enrollment });
+    }).catch(error => {
+      if (!abort.signal.aborted) setStatus({
+        userId,
+        attempt,
+        enrollment: null,
+        error: error instanceof Error ? error.message : 'Enrollment status is unavailable.',
+      });
+    });
+    return () => abort.abort();
+  }, [session, attempt]);
+
+  const current = session && status?.userId === session.user.id && status.attempt === attempt ? status : null;
+  const enrollment = current?.enrollment;
+
+  async function account(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    const email = String(fields.get('email')).trim();
+    const password = String(fields.get('password'));
+    const submitter = (event.nativeEvent as SubmitEvent).submitter;
+    const registering = submitter instanceof HTMLButtonElement && submitter.value === 'register';
+    setBusy(true);
+    setNotice(null);
+    try {
+      if (registering) {
+        const response = await fetch('/api/signup', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, password }),
+        });
+        const result = await response.json();
+        setNotice({ text: result.message ?? result.error ?? 'Account service is unavailable.', error: !response.ok });
+      } else {
+        const { error } = await getSupabase().auth.signInWithPassword({ email, password });
+        if (error) setNotice({ text: 'Could not sign in. Check your email and password.', error: true });
+      }
+    } catch {
+      setNotice({ text: 'Account service is unavailable.', error: true });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function checkout(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!offer?.enabled || !session) return;
+    const fields = new FormData(event.currentTarget);
+    setBusy(true);
+    setNotice(null);
+    try {
+      const response = await fetch('/api/enrollment/checkout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` },
+        body: JSON.stringify({
+          businessName: fields.get('businessName'),
+          contactName: fields.get('contactName'),
+          phone: fields.get('phone'),
+          acceptTerms: accept,
+          termsVersion: offer.termsVersion,
+        }),
+      });
+      const result = await response.json();
+      if (!response.ok || !result.url) throw new Error(result.error ?? 'Checkout is unavailable.');
+      window.location.assign(result.url);
+    } catch (error) {
+      setNotice({ text: error instanceof Error ? error.message : 'Checkout is unavailable.', error: true });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <main className="portal-container py-8 sm:py-12">
+      <div className="mx-auto max-w-3xl space-y-6">
+        <header>
+          <h1 className="text-3xl font-bold text-white">Advertiser Enrollment</h1>
+          <p className="mt-2 text-slate-300">Reserve your first 30 days of Hometown Perks advertising.</p>
+        </header>
+
+        {notice && <p role={notice.error ? 'alert' : 'status'} className="portal-panel p-4 text-blue-100">{notice.text}</p>}
+        {offerError && <p role="alert" className="portal-panel p-5 text-rose-200">Enrollment availability could not be checked. Please refresh this page.</p>}
+        {!offer && !offerError && <p role="status" className="text-slate-300">Checking enrollment availability…</p>}
+
+        {enrollment && (
+          <section className="portal-panel space-y-4 p-5 sm:p-6">
+            <h2 className="text-xl font-semibold text-white">Enrollment status</h2>
+            <p className="font-medium text-blue-200">{enrollmentStatusLabel(enrollment.status)}</p>
+            {enrollment.status === 'awaiting_payment' && <p className="text-slate-300">Payment is confirmed after Square reports it to the portal.</p>}
+            {enrollment.status === 'paid_pending_launch' && <p className="text-slate-300">Your prepaid service period starts when your approved ad goes live.</p>}
+            <div className="flex flex-wrap gap-2">
+              <button type="button" className="portal-button" onClick={() => setAttempt(current => current + 1)}>Refresh status</button>
+              <Link className="portal-button" href="/dashboard">Merchant dashboard</Link>
+              <Link className="portal-button" href="/billing">Manage billing</Link>
+            </div>
+          </section>
+        )}
+        {session && !current && <p role="status" className="text-slate-300">Checking your enrollment status…</p>}
+        {current?.error && (
+          <div className="portal-panel flex flex-wrap items-center justify-between gap-3 p-4">
+            <p role="alert" className="text-rose-200">{current.error}</p>
+            <button type="button" className="portal-button" onClick={() => setAttempt(value => value + 1)}>Retry status check</button>
+          </div>
+        )}
+
+        {offer && !offer.enabled && (
+          <section className="portal-panel space-y-4 p-5 sm:p-6">
+            <h2 className="text-xl font-semibold text-white">Enrollment is closed</h2>
+            <p className="text-slate-300">We’re preparing our screen network for launch. You can express interest in advertising in the meantime.</p>
+            <a className="portal-button portal-button-primary" href="https://www.hometownperksusa.com/merchant-signup">Express interest</a>
+          </section>
+        )}
+
+        {offer?.enabled && (
+          <>
+            <section className="portal-panel space-y-4 p-5 sm:p-6">
+              <h2 className="text-xl font-semibold text-white">First 30 days · $149</h2>
+              <p className="text-slate-300">Your service period begins when your approved ad goes live. Later $149 monthly renewals require your separate authorization.</p>
+              <dl className="space-y-2 text-sm text-slate-300">
+                <div><dt className="inline font-medium text-white">Launch deadline</dt> <dd className="inline">{offer.launchDeadline}</dd></div>
+                <div><dt className="inline font-medium text-white">Contracted locations</dt> <dd className="inline">{offer.locations.join(', ')}</dd></div>
+              </dl>
+            </section>
+
+            {session === undefined && <p role="status" className="text-slate-300">Checking your account…</p>}
+            {session === null && (
+              <form onSubmit={event => void account(event)} className="portal-panel space-y-4 p-5 sm:p-6">
+                <h2 className="text-xl font-semibold text-white">Continue with a merchant account</h2>
+                <label className="block text-sm font-medium text-slate-200">Email<input className={field} name="email" type="email" required autoComplete="email" /></label>
+                <label className="block text-sm font-medium text-slate-200">Password<input className={field} name="password" type="password" required autoComplete="current-password" /></label>
+                <p className="text-sm text-slate-300">New accounts require at least 12 characters and email confirmation before checkout.</p>
+                <div className="flex flex-wrap gap-2">
+                  <button disabled={busy} value="login" className="portal-button portal-button-primary">{busy ? 'Working…' : 'Sign in'}</button>
+                  <button disabled={busy} value="register" className="portal-button">Create account</button>
+                  <Link className="portal-button" href="/forgot-password">Reset password</Link>
+                </div>
+              </form>
+            )}
+
+            {current && !current.error && (!enrollment || enrollment.status === 'awaiting_payment') && (
+              <form onSubmit={event => void checkout(event)} className="portal-panel space-y-4 p-5 sm:p-6">
+                <h2 className="text-xl font-semibold text-white">Business details</h2>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <label className="block text-sm font-medium text-slate-200">Business name<input name="businessName" required maxLength={150} className={field} autoComplete="organization" /></label>
+                  <label className="block text-sm font-medium text-slate-200">Contact name<input name="contactName" required maxLength={150} className={field} autoComplete="name" /></label>
+                  <label className="block text-sm font-medium text-slate-200">Phone<input name="phone" type="tel" required maxLength={150} className={field} autoComplete="tel" /></label>
+                </div>
+                <h3 className="text-lg font-semibold text-white">Launch terms</h3>
+                <div className="whitespace-pre-wrap rounded-lg border border-slate-700 bg-slate-950 p-4 text-sm text-slate-300">{offer.termsText}</div>
+                <label className="flex items-start gap-3 text-sm text-slate-200">
+                  <input type="checkbox" required checked={accept} onChange={event => setAccept(event.target.checked)} className="mt-0.5 accent-blue-500" />
+                  <span>I accept these launch terms and the $149 first-month advance payment.</span>
+                </label>
+                <button disabled={busy || !accept} className="portal-button portal-button-primary">{busy ? 'Opening Square…' : 'Continue to Square · $149'}</button>
+                <p className="text-sm text-slate-300">Square processes your payment. Check this page afterward for confirmation.</p>
+              </form>
+            )}
+          </>
+        )}
+      </div>
+    </main>
+  );
 }

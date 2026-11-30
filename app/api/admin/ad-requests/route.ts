@@ -1,20 +1,95 @@
-import {adminFor,database} from '@/lib/billing/server';
-const statuses=['Request Submitted','Info Received','In Design','Ready for Review','Changes Requested','Approved','Scheduled','Running'];
-export async function POST(request:Request){
- try{
-  if(!await adminFor(request)) return Response.json({error:'Owner access required.'},{status:403});
-  const body=await request.json(), updates:Record<string,string>={};
-  if(typeof body.id!=='string' || !/^[0-9a-f-]{36}$/i.test(body.id)) return Response.json({error:'Invalid request.'},{status:400});
-  if(body.status!==undefined){if(!statuses.includes(body.status)) return Response.json({error:'Invalid status.'},{status:400});updates.status=body.status;}
-  if(body.admin_notes!==undefined){if(typeof body.admin_notes!=='string' || body.admin_notes.length>5000) return Response.json({error:'Invalid notes.'},{status:400});updates.admin_notes=body.admin_notes;}
-  const db=database();
-  const {data:ad,error:lookupError}=await db.from('ad_requests').select('user_id').eq('id',body.id).maybeSingle();
-  if(lookupError) throw lookupError;
-  if(!ad) return Response.json({error:'Not found.'},{status:404});
-  if(body.preview_url!==undefined){if(typeof body.preview_url!=='string' || !body.preview_url.startsWith(ad.user_id+'/') || body.preview_url.includes('..')) return Response.json({error:'Invalid preview.'},{status:400});updates.preview_url=body.preview_url;}
-  if(!Object.keys(updates).length) return Response.json({error:'No changes.'},{status:400});
-  const {error}=await db.from('ad_requests').update(updates).eq('id',body.id);
-  if(error) throw error;
-  return Response.json({success:true});
- }catch{return Response.json({error:'Unable to update ad request.'},{status:503});}
+import { isStoredAdFile } from "@/lib/ad-storage";
+import { AD_TEXT_LIMIT, adStatus, canSetOwnerAdStatus, isAdStatus, isOwnedAdPath } from "@/lib/ad-workflow";
+import { adminFor, database } from "@/lib/billing/server";
+import { validId } from "@/lib/documents/files";
+
+const noStore = { "Cache-Control": "private, no-store" };
+
+function fail(error: string, status: number) {
+  return Response.json({ error }, { status, headers: noStore });
+}
+
+export async function GET(request: Request) {
+  try {
+    if (!(await adminFor(request))) return fail("Owner access required.", 403);
+    const db = database();
+    const requests = [];
+    const pageSize = 500;
+    for (let offset = 0; ; offset += pageSize) {
+      const { data, error } = await db.from("ad_requests").select("*")
+        .order("created_at", { ascending: false }).order("id")
+        .range(offset, offset + pageSize - 1);
+      if (error) throw error;
+      requests.push(...data);
+      if (data.length < pageSize) break;
+    }
+    return Response.json({ requests }, { headers: noStore });
+  } catch {
+    return fail("Unable to load advertisement requests.", 503);
+  }
+}
+
+export async function POST(request: Request) {
+  try {
+    if (!(await adminFor(request))) return fail("Owner access required.", 403);
+    const body = await request.json().catch(() => null);
+    if (!validId(body?.id)) return fail("Invalid advertisement request.", 400);
+    if (body.status !== undefined && !isAdStatus(body.status)) return fail("Invalid advertisement status.", 400);
+    if (body.admin_notes !== undefined && (typeof body.admin_notes !== "string" || body.admin_notes.length > AD_TEXT_LIMIT)) {
+      return fail("Enter an update of no more than 5,000 characters.", 400);
+    }
+
+    const changesProof = body.preview_url !== undefined;
+    const changesStatus = changesProof || body.status !== undefined;
+    const changesNotes = body.admin_notes !== undefined;
+    if (!changesStatus && !changesNotes) return fail("No changes to save.", 400);
+
+    const db = database();
+    const { data: ad, error: lookupError } = await db.from("ad_requests").select("*").eq("id", body.id).maybeSingle();
+    if (lookupError) throw lookupError;
+    if (!ad) return fail("Advertisement request not found.", 404);
+
+    if (changesProof && !isOwnedAdPath(body.preview_url, ad.user_id, ad.id)) return fail("Invalid ad proof.", 400);
+    const proofSaved = changesProof && body.preview_url === ad.preview_url;
+    if (proofSaved && !changesNotes) return Response.json({ success: true, request: ad }, { headers: noStore });
+
+    const conflict = (body.expected_status !== undefined && body.expected_status !== adStatus(ad)) ||
+      (body.expected_preview_path !== undefined && body.expected_preview_path !== ad.preview_url) ||
+      (body.expected_admin_notes !== undefined && body.expected_admin_notes !== ad.admin_notes);
+    if (conflict) return fail("This request changed while you were editing. Refresh the request and try again.", 409);
+
+    const updates: Record<string, string | null> = {};
+    if (changesNotes) updates.admin_notes = body.admin_notes.trim();
+
+    if (changesProof && !proofSaved) {
+      if (!(await isStoredAdFile(db, "ad-previews", body.preview_url))) {
+        return fail("The uploaded proof could not be found or did not match the file requirements.", 400);
+      }
+      updates.preview_url = body.preview_url;
+      updates.status = "Ready for Review";
+      updates.merchant_approval_status = null;
+      updates.approved_at = null;
+    } else if (body.status !== undefined && body.status !== adStatus(ad)) {
+      if (!canSetOwnerAdStatus(ad, body.status)) {
+        return fail("The request needs a current proof or a merchant decision before it can move to that stage.", 409);
+      }
+      updates.status = body.status;
+    }
+
+    if (!Object.keys(updates).length) return Response.json({ success: true, request: ad }, { headers: noStore });
+
+    let save = db.from("ad_requests").update(updates).eq("id", ad.id);
+    if (changesStatus) {
+      save = save.eq("status", ad.status);
+      save = ad.preview_url === null ? save.is("preview_url", null) : save.eq("preview_url", ad.preview_url);
+      save = ad.merchant_approval_status === null ? save.is("merchant_approval_status", null) : save.eq("merchant_approval_status", ad.merchant_approval_status);
+    }
+    if (changesNotes) save = ad.admin_notes === null ? save.is("admin_notes", null) : save.eq("admin_notes", ad.admin_notes);
+    const { data, error } = await save.select("*").maybeSingle();
+    if (error) throw error;
+    if (!data) return fail("This request changed while you were editing. Refresh the request and try again.", 409);
+    return Response.json({ success: true, request: data }, { headers: noStore });
+  } catch {
+    return fail("Unable to update the advertisement request.", 503);
+  }
 }
