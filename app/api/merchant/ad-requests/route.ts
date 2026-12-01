@@ -1,5 +1,5 @@
 import { isStoredAdFile } from "@/lib/ad-storage";
-import { AD_ATTACHMENT_LIMIT, AD_TEXT_LIMIT, canReviewAd, isAdDecision, isOwnedAdPath } from "@/lib/ad-workflow";
+import { AD_ATTACHMENT_LIMIT, AD_TEXT_LIMIT, canReviewAd, isAdDecision, isOwnedAdPath, validRequestedDates } from "@/lib/ad-workflow";
 import { database, userFor } from "@/lib/billing/server";
 import { validId } from "@/lib/documents/files";
 
@@ -30,6 +30,9 @@ export async function POST(request: Request) {
     if (previous.error) throw previous.error;
     if (previous.data) return Response.json({ success: true, request: previous.data }, { headers: noStore });
 
+    if (!title) return fail("Enter a descriptive promotion title.", 400);
+    if (!validRequestedDates(body.requestedStart, body.requestedEnd)) return fail("Check the requested advertising dates.", 400);
+
     const merchant = await db.from("merchants").select("business_name").eq("user_id", user.id).maybeSingle();
     if (merchant.error) throw merchant.error;
     if (!merchant.data) return fail("Complete your merchant account setup before submitting an advertisement.", 403);
@@ -41,7 +44,9 @@ export async function POST(request: Request) {
       id: body.id,
       user_id: user.id,
       business_name: merchant.data.business_name,
-      promotion_title: title || null,
+      promotion_title: title,
+      start_date: body.requestedStart || null,
+      end_date: body.requestedEnd || null,
       promotion_details: notes || null,
       request_month: new Date().toISOString().slice(0, 7),
       uploaded_files: body.files,

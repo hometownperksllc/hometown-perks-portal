@@ -43,6 +43,8 @@ function mockDatabase(resolve) {
       return {
         eq(key, value) { query.filters[key] = value; return this; },
         is(key, value) { query.filters[key] = value; return this; },
+        order() { return this; },
+        limit() { return this; },
         select(columns) { query.columns = columns; return this; },
         upsert(values, options) { query.operation = 'upsert'; query.values = values; query.options = options; return this; },
         update(values) { query.operation = 'update'; query.values = values; return this; },

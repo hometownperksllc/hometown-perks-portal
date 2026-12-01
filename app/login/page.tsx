@@ -1,5 +1,6 @@
 "use client";
 
+import { publicWebsite } from "@/lib/portal-environment";
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { AuthCard, AuthFeedback, authButton, authInput, authLink } from "@/app/_auth/auth-card";
@@ -56,7 +57,7 @@ export default function LoginPage() {
         <p>New to Hometown Perks? <Link href="/signup" className={authLink}>Register advertising interest</Link></p>
       </nav>
       <div className="mt-6 border-t border-slate-700/80 pt-5 text-sm">
-        <a href="https://www.hometownperksusa.com" className={authLink}>Back to Hometown Perks</a>
+        <a href={publicWebsite()} className={authLink}>Back to Hometown Perks</a>
       </div>
     </AuthCard>
   );

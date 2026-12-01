@@ -14,6 +14,8 @@ export interface AdRequest {
   merchant_feedback: string | null;
   approved_at: string | null;
   created_at: string;
+  start_date: string | null;
+  end_date: string | null;
 }
 
 export type SignedAdAsset = {
@@ -61,4 +63,19 @@ export async function signedFiles(rows: AdRequest[]): Promise<SignedAdRequest[]>
       hasUnavailableFiles: assets.length !== paths.length || Boolean(row.preview_url && !preview),
     };
   }));
+}
+
+export async function previousProofUploads(request: AdRequest) {
+  const directory = `${request.user_id}/${request.id}`;
+  const { data, error } = await getSupabase().storage.from("ad-previews").list(directory, {
+    limit: 20, sortBy: { column: "created_at", order: "desc" },
+  });
+  if (error) throw error;
+  const uploads = data.filter(file => file.id && /^[\w.-]+$/.test(file.name) &&
+    /\.(?:png|webp|jpe?g|pdf)$/i.test(file.name) && `${directory}/${file.name}` !== request.preview_url);
+  return Promise.all(uploads.map(async file => ({
+    key: file.id,
+    uploadedAt: file.created_at,
+    asset: await signAsset("ad-previews", `${directory}/${file.name}`),
+  })));
 }

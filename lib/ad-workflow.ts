@@ -89,3 +89,17 @@ export function isOwnedAdPath(path: unknown, userId: string, requestId?: string)
   const folder = requestId ? `${userId}/${requestId}/` : `${userId}/`;
   return typeof path === "string" && path.startsWith(folder) && uploadName.test(path.slice(folder.length));
 }
+
+export function advertisementReference(id: string) {
+  return `AD-${id.toUpperCase()}`;
+}
+
+export function validRequestedDates(start: unknown, end: unknown) {
+  function valid(value: unknown) {
+    if (value == null || value === "") return true;
+    if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+    const date = new Date(value + "T00:00:00Z");
+    return Number.isFinite(date.valueOf()) && date.toISOString().slice(0, 10) === value && value >= "0001-01-01";
+  }
+  return valid(start) && valid(end) && (!start || !end || String(start) <= String(end));
+}

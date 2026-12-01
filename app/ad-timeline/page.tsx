@@ -5,7 +5,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { AdAsset } from "@/app/components/AdAsset";
 import styles from "@/app/components/advertising.module.css";
 import { signedFiles, type AdRequest, type SignedAdRequest } from "@/lib/ad-files";
-import { AD_TEXT_LIMIT, adProgress, adStatus, canReviewAd, type AdDecision } from "@/lib/ad-workflow";
+import { AD_TEXT_LIMIT, adProgress, adStatus, advertisementReference, AD_STATUSES, canReviewAd, type AdDecision } from "@/lib/ad-workflow";
 import { getSupabase } from "@/lib/supabase";
 
 type Review = { request: SignedAdRequest; decision: AdDecision };
@@ -29,6 +29,8 @@ async function getTimeline(): Promise<PageState> {
 }
 
 export default function AdTimelinePage() {
+  const [query, setQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
   const [page, setPage] = useState<PageState>({ kind: "loading" });
   const [review, setReview] = useState<Review | null>(null);
   const [feedback, setFeedback] = useState("");
@@ -48,6 +50,14 @@ export default function AdTimelinePage() {
   useEffect(() => {
     if (review && !dialog.current?.open) dialog.current?.showModal();
   }, [review]);
+
+  useEffect(() => {
+    if (page.kind !== "ready" || !window.location.hash.startsWith("#request-")) return;
+    const request = document.getElementById(window.location.hash.slice(1));
+    const details = request?.querySelector("details");
+    if (details) details.open = true;
+    request?.scrollIntoView({ block: "start" });
+  }, [page]);
 
   async function refresh() {
     setPage({ kind: "loading" });
@@ -131,21 +141,34 @@ export default function AdTimelinePage() {
           <Link className="portal-button portal-button-primary" href="/ad-request">Submit your first request</Link>
         </section>
       )}
-      {page.kind === "ready" && page.requests.map((request) => {
+      {page.kind === "ready" && page.requests.length > 0 && (
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label>Search your advertisements <input className="portal-field" type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Promotion or reference" /></label>
+          <label>Advertisement status <select className="portal-field" value={statusFilter} onChange={event => setStatusFilter(event.target.value)}><option value="">All statuses</option>{AD_STATUSES.map(status => <option key={status}>{status}</option>)}</select></label>
+        </div>
+      )}
+      {page.kind === "ready" && page.requests.filter(request =>
+        (!statusFilter || adStatus({ ...request, preview_url: request.preview_path }) === statusFilter) &&
+        `${request.promotion_title ?? ""} ${advertisementReference(request.id)}`.toLowerCase().includes(query.trim().toLowerCase())
+      ).map((request, index) => {
         const status = adStatus({ ...request, preview_url: request.preview_path });
         const canReview = Boolean(request.preview && request.preview_path && canReviewAd({ ...request, preview_url: request.preview_path }, request.preview_path));
         const title = request.promotion_title || "Advertisement request";
         return (
-          <article key={request.id} className={`portal-panel ${styles.panel} ${styles.timelineCard}`}>
+          <article id={`request-${request.id}`} key={request.id} className={`portal-panel ${styles.panel} ${styles.timelineCard}`}>
             <header className={styles.requestHeading}>
               <div>
                 <p className={styles.small}>Submitted {dateFormatter.format(new Date(request.created_at))}</p>
                 <h2>{title}</h2>
+                <p className="break-all text-xs text-slate-300">{advertisementReference(request.id)}</p>
+                {(request.start_date || request.end_date) && <p className={styles.small}>Requested dates · {request.start_date || "Open start"} to {request.end_date || "Open end"}</p>}
                 {request.promotion_details && <p className={styles.bodyText}>{request.promotion_details}</p>}
               </div>
               <span className={styles.badge} data-status={status}>{status}</span>
             </header>
 
+            <details open={index === 0 || canReview || status === "Changes Requested"} className="space-y-4">
+            <summary className="cursor-pointer font-medium text-blue-200">Proof and timeline</summary>
             <ol className={styles.timeline} role="list" aria-label={`${title} progress`}>
               {adProgress(status, Boolean(request.merchant_feedback)).map(({ stage, state }) => (
                 <li key={stage} data-state={state} aria-current={state === "current" ? "step" : undefined}>
@@ -177,6 +200,7 @@ export default function AdTimelinePage() {
                 {!request.admin_notes && !request.merchant_feedback && !request.assets.length && !request.hasUnavailableFiles && <p>Updates and files attached to your request will appear here.</p>}
               </section>
             </div>
+            </details>
           </article>
         );
       })}

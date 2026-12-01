@@ -1,6 +1,8 @@
 import { defineConfig, devices } from "@playwright/test";
 
-const baseURL = "http://localhost:3100";
+const port = Number(process.env.PORTAL_E2E_PORT ?? 3100);
+if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error("Invalid test port.");
+const baseURL = `http://localhost:${port}`;
 const developmentOrigin = "https://xmugwsvdzdjywpejoprh.supabase.co";
 
 if (process.env.NEXT_PUBLIC_SUPABASE_URL?.replace(/\/$/, "") !== developmentOrigin) {
@@ -37,8 +39,8 @@ export default defineConfig({
   ],
   webServer: {
     command: process.env.PORTAL_E2E_BUILD === "1"
-      ? "npm start -- --hostname localhost --port 3100"
-      : "npm run dev -- --hostname localhost --port 3100",
+      ? `npm start -- --hostname localhost --port ${port}`
+      : `npm run dev -- --hostname localhost --port ${port}`,
     url: baseURL,
     timeout: 90_000,
     reuseExistingServer: false,

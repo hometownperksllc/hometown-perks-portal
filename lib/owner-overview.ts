@@ -1,6 +1,8 @@
 import type { AdStatus } from "./ad-workflow";
 
 export type OwnerOverview = {
+  initialPayments: Record<"sandbox" | "production", { count: number; netCents: number }>;
+  activity: { key: string; label: string; at: string; href: string }[];
   merchants: {
     id: string;
     user_id: string;
@@ -9,6 +11,7 @@ export type OwnerOverview = {
     email: string;
     phone: string | null;
     onboarding_status: string;
+    created_at: string;
   }[];
   enrollments: {
     id: string;

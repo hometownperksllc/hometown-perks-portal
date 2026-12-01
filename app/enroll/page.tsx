@@ -1,5 +1,7 @@
 'use client';
 
+import { publicWebsite } from "@/lib/portal-environment";
+import PortalWorkspace from '@/app/components/PortalWorkspace';
 import { useEffect, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import type { Session } from '@supabase/supabase-js';
@@ -132,10 +134,10 @@ export default function EnrollmentPage() {
   }
 
   return (
-    <main className="portal-container py-8 sm:py-12">
+    <PortalWorkspace>
       <div className="mx-auto max-w-3xl space-y-6">
         <header>
-          <h1 className="text-3xl font-bold text-white">Advertiser Enrollment</h1>
+          <h1 className="portal-heading">Advertiser Enrollment</h1>
           <p className="mt-2 text-slate-300">Reserve your first 30 days of Hometown Perks advertising.</p>
         </header>
 
@@ -168,7 +170,7 @@ export default function EnrollmentPage() {
           <section className="portal-panel space-y-4 p-5 sm:p-6">
             <h2 className="text-xl font-semibold text-white">Enrollment is closed</h2>
             <p className="text-slate-300">We’re preparing our screen network for launch. You can express interest in advertising in the meantime.</p>
-            <a className="portal-button portal-button-primary" href="https://www.hometownperksusa.com/merchant-signup">Express interest</a>
+            <a className="portal-button portal-button-primary" href={publicWebsite("/merchant-signup")}>Express interest</a>
           </section>
         )}
 
@@ -219,6 +221,6 @@ export default function EnrollmentPage() {
           </>
         )}
       </div>
-    </main>
+    </PortalWorkspace>
   );
 }

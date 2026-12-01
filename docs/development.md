@@ -67,3 +67,9 @@ PORTAL_E2E_BUILD=1 npm run test:e2e
 ```
 
 Set `PORTAL_E2E_CHROMIUM` to use an installed Chromium executable. In a managed environment that requires an HTTPS proxy, use `NODE_USE_ENV_PROXY=1` with Node 24 and `PORTAL_E2E_PROXY=1` for Chromium. If Chromium lacks the managed proxy's CA, `PORTAL_E2E_TRUSTED_SPKI` accepts a base64 SHA-256 public-key pin from the proxy certificate chain after verifying that chain for the development Supabase hostname. Screenshots are saved under `test-results` or the path set in `PORTAL_E2E_OUTPUT`.
+
+## Development links
+
+The portal recognizes the development Supabase hostname even in a production-mode local build. You can also set `NEXT_PUBLIC_PORTAL_ENV=development` explicitly. The development build requires the dedicated Supabase project and refuses production Square mode or open billing switches.
+
+Set `NEXT_PUBLIC_WEBSITE_ORIGIN=http://localhost:3001` in the portal and `NEXT_PUBLIC_PORTAL_ORIGIN=http://localhost:3000` in the local public website before testing its inquiry form. The development portal accepts inquiries from `http://localhost:3001` by default. Set `INQUIRY_PUBLIC_ORIGIN` for a different development public origin. Use exact origins without a trailing slash. Development QR codes use the open portal origin. A localhost code works on the computer running the portal.

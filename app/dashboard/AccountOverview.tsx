@@ -1,6 +1,8 @@
 "use client";
 
 import Link from "next/link";
+import { isDevelopmentPortal } from "@/lib/portal-environment";
+import { analyticsPeriod, recentAnalyticsDates } from "@/lib/analytics-period";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { getSupabase } from "@/lib/supabase";
@@ -10,6 +12,9 @@ type Overview = {
   enrollmentStatus: string | null;
   isOwner: boolean;
   plateSlug: string | null;
+  recent: { id: string; promotion_title: string | null; status: string; created_at: string }[];
+  review: { id: string; promotion_title: string | null }[];
+  previousClicks: number | null;
   counts: {
     requests: number;
     approved: number;
@@ -60,6 +65,12 @@ export default function AccountOverview({ analytics = false }: { analytics?: boo
   const [attempt, setAttempt] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
 
+  const [range, setRange] = useState({ from: "", to: "" });
+  const [periodOption, setPeriodOption] = useState("all");
+  const [manualDates, setManualDates] = useState({ from: "", to: "" });
+  const [rangeError, setRangeError] = useState("");
+  const [refreshedAt, setRefreshedAt] = useState("");
+
   useEffect(() => {
     const controller = new AbortController();
 
@@ -72,7 +83,7 @@ export default function AccountOverview({ analytics = false }: { analytics?: boo
           return;
         }
 
-        const response = await fetch("/api/merchant/overview", {
+        const response = await fetch("/api/merchant/overview" + (analytics && range.from ? `?${new URLSearchParams(range)}` : ""), {
           headers: { Authorization: `Bearer ${session.access_token}` },
           cache: "no-store",
           signal: controller.signal,
@@ -93,6 +104,7 @@ export default function AccountOverview({ analytics = false }: { analytics?: boo
           return;
         }
         setState({ status: "ready", data });
+        if (analytics) setRefreshedAt(new Date().toLocaleString());
       } catch {
         if (!controller.signal.aborted) {
           setState({ status: "error", message: "Account data could not be loaded. Please try again." });
@@ -104,7 +116,7 @@ export default function AccountOverview({ analytics = false }: { analytics?: boo
 
     void load();
     return () => controller.abort();
-  }, [analytics, attempt, router]);
+  }, [analytics, attempt, range, router]);
 
   const data = state.status === "ready" ? state.data : null;
   const plateHref = data?.plateSlug ? `/biz/${encodeURIComponent(data.plateSlug)}` : null;
@@ -117,6 +129,19 @@ export default function AccountOverview({ analytics = false }: { analytics?: boo
     { label: "Instagram clicks", value: data.counts.instagram },
     { label: "Phone link clicks", value: data.counts.phone },
   ] : null;
+  const clicks = analyticsStats?.slice(1).reduce((total, item) => total + item.value, 0) ?? 0;
+  function exportAnalytics() {
+    if (!analyticsStats) return;
+    const csv = ["Metric,Count", ...analyticsStats.map(stat => `${stat.label},${stat.value}`), `Total link clicks,${clicks}`];
+    if (data?.previousClicks != null) csv.push(`Previous period link clicks,${data.previousClicks}`);
+    const url = URL.createObjectURL(new Blob([csv.join("\r\n")], { type: "text/csv;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `connect-plate-${range.from ? range.from + "-to-" + range.to : "all-time"}.csv`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
   const hasAnalytics = !!analyticsStats && (!!plateHref || analyticsStats.some(stat => stat.value > 0));
   const plateActions = (
     <div className="flex flex-wrap gap-2">
@@ -158,10 +183,42 @@ export default function AccountOverview({ analytics = false }: { analytics?: boo
 
         {data && analyticsStats && (
           <>
+            {(hasAnalytics || range.from) && <form className="portal-panel flex flex-wrap items-end gap-3 p-4" onSubmit={event => {
+              event.preventDefault();
+              const next = periodOption === "custom" ? manualDates : periodOption === "all" ? {from:"",to:""} : recentAnalyticsDates(Number(periodOption));
+              if (periodOption === "custom" && !analyticsPeriod(next.from, next.to)) {
+                setRangeError("Enter a date range of up to one year.");
+                return;
+              }
+              setRangeError("");
+              setState({ status: "loading" });
+              setRange({ ...next });
+            }}>
+              <label className="text-sm">Date range<select className="portal-field mt-1" value={periodOption} onChange={event => setPeriodOption(event.target.value)}>
+                <option value="all">All time</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option><option value="custom">Custom</option>
+              </select></label>
+              {periodOption === "custom" && <>
+                <label className="text-sm">Start date (UTC)<input className="portal-field mt-1" type="date" required value={manualDates.from} onChange={event => setManualDates({...manualDates,from:event.target.value})} /></label>
+                <label className="text-sm">End date (UTC)<input className="portal-field mt-1" type="date" required value={manualDates.to} onChange={event => setManualDates({...manualDates,to:event.target.value})} /></label>
+              </>}
+              <button className="portal-button">Apply range</button>
+              {rangeError && <p role="alert" className="text-rose-200">{rangeError}</p>}
+            </form>}
             {hasAnalytics ? (
               <>
                 <Statistics heading="Recorded activity" stats={analyticsStats} />
-                <p className="portal-muted max-w-2xl text-sm">All-time activity for your business. Page views and link clicks can include repeat visits and automated traffic and exclude screen-ad impressions.</p>
+                <section className="portal-panel space-y-3 p-5 sm:p-6">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <h2 className="text-xl font-semibold">Link performance</h2>
+                    <button type="button" className="portal-button" onClick={exportAnalytics}>Download CSV</button>
+                  </div>
+                  <p>{clicks} total link clicks{data.previousClicks != null ? ` · ${data.previousClicks} in the previous period` : ""}</p>
+                  <ul className="space-y-2">{analyticsStats.slice(1).map(({label,value}) => <li key={label} className="flex flex-wrap items-center gap-x-3">
+                    <span className="w-40">{label}</span><meter aria-label={label} min={0} max={Math.max(1,clicks)} value={value} className="w-32" /><span>{value}</span>
+                  </li>)}</ul>
+                  <p className="portal-muted text-sm">{range.from ? `${range.from} to ${range.to} UTC` : "All time"} · refreshed {refreshedAt}</p>
+                </section>
+                <p className="portal-muted max-w-2xl text-sm">Recorded activity for your business. Page views and link clicks can include repeat visits and automated traffic and exclude screen-ad impressions.</p>
               </>
             ) : (
               <section className="portal-panel space-y-2 p-5 sm:p-7">
@@ -175,6 +232,28 @@ export default function AccountOverview({ analytics = false }: { analytics?: boo
 
         {data && !analytics && (
           <>
+            <section className="portal-panel space-y-3 p-5 sm:p-6">
+              <h2 className="text-xl font-semibold">Action required</h2>
+              {data.review.length ? <ul className="space-y-2">
+                {data.review.map(ad => <li key={ad.id}><Link className="text-blue-200 hover:underline" href={`/ad-timeline#request-${ad.id}`}>Review proof · {ad.promotion_title || "Advertisement request"}</Link></li>)}
+              </ul> : <p className="portal-muted">No proofs are waiting for your review.</p>}
+            </section>
+            {data.recent.length > 0 && <section className="portal-panel space-y-3 p-5 sm:p-6">
+              <h2 className="text-xl font-semibold">Recent advertisement requests</h2>
+              <ul className="divide-y divide-slate-700">
+                {data.recent.map(ad => <li key={ad.id} className="flex flex-wrap justify-between gap-2 py-2">
+                  <Link className="text-blue-200 hover:underline" href={`/ad-timeline#request-${ad.id}`}>{ad.promotion_title || "Advertisement request"}</Link>
+                  <span className="portal-muted text-sm">{ad.status} · {new Date(ad.created_at).toLocaleDateString()}</span>
+                </li>)}
+              </ul>
+            </section>}
+            <section className="portal-panel flex flex-wrap items-center justify-between gap-3 p-5 sm:p-6">
+              <h2 className="text-xl font-semibold">Account and support</h2>
+              <div className="flex flex-wrap gap-2">
+                <Link href="/forgot-password" className="portal-button">Manage password</Link>
+                {!isDevelopmentPortal() && <a href="mailto:michael@hometownperksusa.com" className="portal-button">Contact support</a>}
+              </div>
+            </section>
             <Statistics heading="Advertising activity" stats={[
               { label: "Ad requests", value: data.counts.requests },
               { label: "Approved ads", value: data.counts.approved },

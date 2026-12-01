@@ -48,6 +48,10 @@ function Metrics({ data }: { data: OwnerOverview }) {
         { label: "Advertisement requests", value: data.stats.adRequests },
         { label: "Active enrollments", value: data.enrollments.filter(enrollment => enrollment.status === "active").length },
         { label: "Merchant documents", value: data.stats.documents },
+        { label: "Confirmed hosts", value: data.hosts.filter(host => host.signed_at).length },
+        { label: "Hosts with installation recorded", value: data.hosts.filter(host => host.installed_at).length },
+        { label: "Active host locations", value: data.hosts.filter(host => host.active).length },
+        { label: "Active subscriptions on record", value: data.billing.filter(record => record.square_subscription_status?.toUpperCase() === "ACTIVE").length },
       ].map(({ label, value }) => (
         <div className="portal-panel p-4 sm:p-6" key={label}>
           <dt className="portal-muted text-sm font-medium">{label}</dt>
@@ -377,6 +381,20 @@ export default function OwnerDashboard() {
           <>
             <Metrics data={data} />
             <WorkQueues data={data} />
+            <section className="portal-panel space-y-3 p-5 sm:p-6">
+              <div className="flex flex-wrap items-baseline justify-between gap-3">
+                <h2 className="text-xl font-semibold">Recent activity</h2>
+                <Link href="/admin/ad-requests?status=Changes%20Requested" className="text-sm font-semibold text-blue-300">
+                  Revisions awaiting attention ({data.adCounts["Changes Requested"]})
+                </Link>
+              </div>
+              {data.activity.length ? <ul className="divide-y divide-slate-700">
+                {data.activity.map(item => <li key={item.key} className="flex flex-wrap justify-between gap-x-4 gap-y-1 py-2">
+                  <Link href={item.href} className="text-blue-200 hover:underline">{item.label}</Link>
+                  <time className="portal-muted text-sm" dateTime={item.at}>{new Date(item.at).toLocaleString()}</time>
+                </li>)}
+              </ul> : <p className="portal-muted">No recent account or advertising activity.</p>}
+            </section>
             <section className="portal-panel flex flex-wrap items-center justify-between gap-4 p-5 sm:p-6" aria-label="Billing availability">
               <div className="flex flex-wrap gap-x-8 gap-y-3">
                 <p><span className="portal-muted mr-2 text-sm">Paid enrollment</span><strong>{data.enrollmentOpen ? "Open" : "Closed"}</strong></p>
@@ -384,6 +402,13 @@ export default function OwnerDashboard() {
               </div>
               <Link className="font-semibold text-blue-300 hover:underline" href="#merchants">View merchant enrollments</Link>
             </section>
+            {(data.initialPayments.sandbox.count > 0 || data.initialPayments.production.count > 0) && <section className="portal-panel space-y-2 p-5 sm:p-6">
+              <h2 className="text-xl font-semibold">Recorded initial payments</h2>
+              <p className="portal-muted text-sm">Completed initial payments less recorded refunds, by environment.</p>
+              {(["production", "sandbox"] as const).filter(environment => data.initialPayments[environment].count > 0).map(environment => (
+                <p key={environment}><strong>{environment === "sandbox" ? "Square Sandbox" : "Production"}</strong> · {new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(data.initialPayments[environment].netCents / 100)}</p>
+              ))}
+            </section>}
             <MerchantDirectory data={data} workingOn={workingOn} onReconcile={reconcile} onActivate={requestActivation} />
             <ConnectPlates data={data} />
             <ScreenHosts hosts={data.hosts} workingOn={workingOn} onSave={saveHost} />

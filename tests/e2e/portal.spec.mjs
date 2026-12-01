@@ -106,7 +106,7 @@ test("Connect Plate setup, public page, click analytics, edits and isolated data
   await page.getByLabel(/website/i).fill("https://example.test/shop");
   await page.getByLabel(/facebook/i).fill("https://example.test/facebook");
   await page.getByLabel(/instagram/i).fill("https://example.test/instagram");
-  await page.getByLabel(/review/i).fill("https://example.test/review");
+  await page.getByRole("textbox", { name: "Google review link" }).fill("https://example.test/review");
   await page.getByLabel(/featured message/i).fill("Welcome from our neighborhood market.");
   const logo = page.locator('input[type="file"]');
   const publish = page.getByRole("button", { name: "Publish Connect Plate" });
@@ -174,6 +174,12 @@ test("Connect Plate setup, public page, click analytics, edits and isolated data
     const stat = activity.locator("dt").filter({ hasText: new RegExp(`^${label}$`) });
     await expect(stat.locator("..").locator("dd")).toHaveText("1");
   }
+  await page.getByLabel("Date range").selectOption("7");
+  await page.getByRole("button", { name: "Apply range" }).click();
+  await expect(page.getByText("2 total link clicks · 0 in the previous period")).toBeVisible();
+  const analyticsDownload = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download CSV" }).click();
+  expect((await analyticsDownload).suggestedFilename()).toMatch(/^connect-plate-\d{4}-/);
   await capture(page, testInfo, "connect-plate-analytics");
 
   await page.goto("/edit-connect-plate");
@@ -186,6 +192,14 @@ test("Connect Plate setup, public page, click analytics, edits and isolated data
   }).toMatchObject({ slug: plate.slug, business_display_name: "Audit Market Updated", logo_url: plate.logo_url });
   await page.goto(`/biz/${plate.slug}`);
   await expect(page.getByRole("heading", { name: "Audit Market Updated" })).toBeVisible();
+  await page.goto("/edit-connect-plate");
+  await page.getByRole("button", { name: "Remove current logo" }).click();
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect.poll(async () => (await plateQuery()).data?.logo_url).toBeNull();
+  await expect(page.getByRole("button", { name: "Download QR PNG" })).toBeVisible();
+  const qrDownload = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download QR PNG" }).click();
+  expect((await qrDownload).suggestedFilename()).toBe("connect-plate-development.png");
   await signIn(page, data.otherMerchant);
   const token = await accessToken(page);
   const secondMerchant = await page.request.get("/api/update-connect-plate", {
@@ -208,6 +222,7 @@ test("private agreement upload, merchant download and enrollment safeguards", as
   await signIn(page, data.owner);
   await page.goto("/admin/documents");
   await expect(page.getByRole("heading", { name: /agreements.*documents/i })).toBeVisible();
+  await page.getByRole("searchbox", { name: "Find a merchant" }).fill(data.merchant.businessName);
   await page.getByLabel("Merchant", { exact: true }).selectOption(data.merchant.merchantId);
   const title = `Synthetic signed agreement ${data.suffix}`;
   await page.getByLabel(/document title/i).fill(title);
@@ -290,6 +305,10 @@ test("administrator tools show a private inquiry and a closed Sandbox", async ({
     await page.goto("/admin/inquiries");
     await expect(page.getByRole("heading", { name: /advertiser inquiries/i })).toBeVisible();
     await expect(page.getByText(business, { exact: true }).first()).toBeVisible();
+    await page.getByRole("searchbox", { name: "Business name" }).fill(business);
+    await page.getByRole("combobox", { name: /Connect Plate interest/i }).selectOption("yes", { timeout: 12000 });
+    await page.getByRole("button", { name: "Search inquiries" }).click();
+    await expect(page.getByText("1 inquiry", { exact: true })).toBeVisible();
     await page.setViewportSize({ width: 390, height: 844 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await capture(page, testInfo, "owner-inquiries-mobile");
@@ -318,5 +337,32 @@ test("administrator tools show a private inquiry and a closed Sandbox", async ({
   } finally {
     const removed = await data.db.from("advertiser_inquiries").delete().eq("id", id);
     expect(removed.error?.code ?? null).toBeNull();
+  }
+});
+
+test("workspace contrast and responsive layouts in both system themes", async ({ page }, testInfo) => {
+  const batches = [
+    { account: data.merchant, routes: ["/documents", "/billing", "/enroll", "/success"] },
+    { account: data.owner, routes: ["/admin/documents"] },
+  ];
+  for (const { account, routes } of batches) {
+    await signIn(page, account);
+    for (const colorScheme of ["light", "dark"]) {
+      await page.emulateMedia({ colorScheme });
+      for (const width of [390, 820, 1280]) {
+        await page.setViewportSize({ width, height: 900 });
+        for (const route of routes) {
+          await page.goto(route);
+          const main = page.locator("main.portal-workspace");
+          await expect(main.getByRole("heading", { level: 1 })).toBeVisible();
+          expect(await main.evaluate(element => getComputedStyle(element).backgroundColor)).toBe("rgb(7, 18, 37)");
+          expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+          await expect(page.getByText("Development · Test accounts and data")).toBeVisible();
+          if (colorScheme === "light" && (width === 390 || width === 1280)) {
+            await capture(page, testInfo, route.slice(1).replaceAll("/", "-") + "-" + width);
+          }
+        }
+      }
+    }
   }
 });

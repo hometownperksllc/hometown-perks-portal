@@ -57,8 +57,11 @@ export async function POST(request: Request) {
     if ((!isUpdate || fields.business_display_name !== undefined) && !name) {
       return Response.json({ error: 'Enter a business name of up to 120 characters.' }, { status: 400 });
     }
-    const values: Record<string, string> = { ...parsed.fields };
-    if (name) values.business_display_name = name;
+    if (fields.removeLogo !== undefined && (fields.removeLogo !== true || !isUpdate || fields.logoPath !== undefined)) {
+      return Response.json({ error: 'Choose either removing or replacing the current logo.' }, { status: 400 });
+    }
+    const values = { ...parsed.fields, ...(name ? { business_display_name: name } : {}) } as Record<string, string | null>;
+    if (fields.removeLogo === true) values.logo_url = null;
 
     const db = database();
     if (!isUpdate) {
@@ -89,7 +92,7 @@ export async function POST(request: Request) {
       return Response.json({ success: true, plate }, { headers: noStore });
     }
 
-    const base = connectPlateSlug(values.business_display_name);
+    const base = connectPlateSlug(name ?? "");
     for (const slug of [base, `${base}-${crypto.randomUUID().slice(0, 8)}`]) {
       const { data: plate, error } = await db.from('connect_plate_setups')
         .insert({ ...values, user_id: user.id, slug }).select(columns).single();

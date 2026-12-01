@@ -1,12 +1,6 @@
-export const inquiryOrigins = new Set(['https://www.hometownperksusa.com','https://hometownperksusa.com']);
-const developmentPublicOrigin = process.env.INQUIRY_PUBLIC_ORIGIN ??
-  (process.env.NODE_ENV === "development" ? "http://localhost:3001" : undefined);
-if (developmentPublicOrigin) {
-  const url = new URL(developmentPublicOrigin);
-  if (["http:", "https:"].includes(url.protocol) && url.origin === developmentPublicOrigin) {
-    inquiryOrigins.add(url.origin);
-  }
-}
+import { allowedInquiryOrigins, isDevelopmentPortal } from "./portal-environment";
+
+export const inquiryOrigins = allowedInquiryOrigins(isDevelopmentPortal(), process.env.INQUIRY_PUBLIC_ORIGIN);
 
 export type Inquiry = {requestId:string;business:string;contact:string;email:string;phone:string;area:string;message:string;plate:boolean};
 export function validateInquiry(value:unknown):Inquiry|null {

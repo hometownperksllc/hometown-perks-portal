@@ -3,12 +3,14 @@
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState, type FormEvent } from "react";
+import LocalAdPreview from "@/app/components/LocalAdPreview";
 import { AdAsset } from "@/app/components/AdAsset";
-import { signedFiles, type AdRequest, type SignedAdRequest } from "@/lib/ad-files";
+import { previousProofUploads, signedFiles, type AdRequest, type SignedAdRequest } from "@/lib/ad-files";
 import {
   AD_FILE_ACCEPT,
   AD_STATUSES,
   adStatus,
+  advertisementReference,
   canSetOwnerAdStatus,
   createAdUploadPath,
   validateAdUpload,
@@ -89,6 +91,27 @@ function RequestDetails({
   const [uploadedProof, setUploadedProof] = useState<string | null>(null);
   const [pending, setPending] = useState<"status" | "notes" | "proof" | null>(null);
   const [error, setError] = useState("");
+  const [history, setHistory] = useState<{ source: string | null; files: Awaited<ReturnType<typeof previousProofUploads>> } | null>(null);
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const [historyError, setHistoryError] = useState("");
+
+  async function loadHistory() {
+    setLoadingHistory(true);
+    setHistoryError("");
+    try {
+      setHistory({ source: request.preview_url, files: await previousProofUploads(request) });
+    } catch {
+      setHistoryError("Earlier proof uploads could not be loaded.");
+    } finally {
+      setLoadingHistory(false);
+    }
+  }
+
+  function selectProof(file: File | null) {
+    setUploadFile(file);
+    setUploadedProof(null);
+    setError("");
+  }
   const [signed, setSigned] = useState<{ request: AdRequest; files: SignedAdRequest | null } | null>(null);
   const files = signed?.request === request ? signed.files : undefined;
   const sourceCount = request.uploaded_files?.length ?? 0;
@@ -184,6 +207,8 @@ function RequestDetails({
       <div className="min-w-0 space-y-6">
         <section>
           <h3 className="text-sm font-semibold text-white">Request details</h3>
+          <p className="break-all text-xs text-slate-300">{advertisementReference(request.id)}</p>
+          {(request.start_date || request.end_date) && <p className="text-sm text-slate-300">Requested dates · {request.start_date || "Open start"} to {request.end_date || "Open end"}</p>}
           <p className="mt-2 whitespace-pre-wrap break-words text-sm leading-relaxed text-slate-300">
             {request.promotion_details || "No details were provided."}
           </p>
@@ -214,6 +239,20 @@ function RequestDetails({
           )}
         </section>
 
+        {hasProof && <section className="space-y-2">
+          <h3 className="text-sm font-semibold">Earlier proof uploads</h3>
+          <p className="text-xs text-slate-300">Up to 20 stored files, including drafts. The current proof is shown above.</p>
+          <button type="button" className={secondaryButton} onClick={() => void loadHistory()} disabled={loadingHistory}>
+            {loadingHistory ? "Loading uploads…" : "Load earlier uploads"}
+          </button>
+          {historyError && <p role="alert" className="text-sm text-rose-200">{historyError}</p>}
+          {history && history.source === request.preview_url && (history.files.length ? (
+            <ul className="grid grid-cols-2 gap-3">{history.files.map(file => <li key={file.key} className="min-w-0">
+              {file.asset ? <AdAsset asset={file.asset} /> : <p className="text-sm text-slate-300">File unavailable</p>}
+              {file.uploadedAt && <time className="text-xs text-slate-300" dateTime={file.uploadedAt}>{dateFormat.format(new Date(file.uploadedAt))}</time>}
+            </li>)}</ul>
+          ) : <p className="text-sm text-slate-300">No earlier uploads in this request’s folder.</p>)}
+        </section>}
         {(request.merchant_approval_status || request.merchant_feedback) && (
           <section className="rounded-xl border border-slate-700 bg-slate-950/60 p-4">
             <h3 className="text-sm font-semibold text-white">Latest merchant feedback</h3>
@@ -247,7 +286,10 @@ function RequestDetails({
           </button>
         </form>
 
-        <form onSubmit={uploadProof} className="rounded-xl border border-slate-700 bg-slate-950/60 p-4">
+        <form onSubmit={uploadProof} onDragOver={event => event.preventDefault()} onDrop={event => {
+          event.preventDefault();
+          if (!isBusy && event.dataTransfer.files.length === 1) selectProof(event.dataTransfer.files[0]);
+        }} className="rounded-xl border border-slate-700 bg-slate-950/60 p-4">
           <label htmlFor={`proof-${request.id}`} className="block text-sm font-semibold text-white">
             {hasProof ? "Send a replacement proof" : "Upload an advertisement proof"}
           </label>
@@ -258,13 +300,10 @@ function RequestDetails({
             accept={AD_FILE_ACCEPT}
             disabled={isBusy}
             aria-describedby={`proof-hint-${request.id}`}
-            onChange={(event) => {
-              setUploadFile(event.target.files?.[0] ?? null);
-              setUploadedProof(null);
-              setError("");
-            }}
+            onChange={event => selectProof(event.target.files?.[0] ?? null)}
             className={`${fieldStyle} mt-3 min-w-0 border-dashed text-sm`}
           />
+          {uploadFile && validateAdUpload(uploadFile) === null && <div className="mt-3"><LocalAdPreview key={uploadFile.name + uploadFile.lastModified} file={uploadFile} /></div>}
           <button type="submit" className={`${primaryButton} mt-3`} disabled={isBusy || !uploadFile}>
             {pending === "proof" ? "Uploading proof…" : "Send proof for review"}
           </button>
@@ -296,7 +335,8 @@ function RequestQueue() {
   const requestedStatus = params.get("status");
   const filter = AD_STATUSES.find((status) => status === requestedStatus) ?? "";
   const [requests, setRequests] = useState<AdRequest[] | null>(null);
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useState(() => params.get("q") ?? "");
+  const [sort, setSort] = useState("priority");
   const [expanded, setExpanded] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<{ text: string; access: boolean } | null>(null);
@@ -350,8 +390,13 @@ function RequestQueue() {
   }
   const matching = requests?.filter((request) => {
     if (filter && adStatus(request) !== filter) return false;
-    return !searchTerm || request.business_name.toLowerCase().includes(searchTerm) || request.promotion_title?.toLowerCase().includes(searchTerm);
+    return !searchTerm || request.business_name.toLowerCase().includes(searchTerm) || request.promotion_title?.toLowerCase().includes(searchTerm) || advertisementReference(request.id).toLowerCase().includes(searchTerm);
   }) ?? [];
+  const priority: Record<string, number> = { "Changes Requested": 0, "Request Submitted": 1 };
+  matching.sort((a, b) => {
+    const order = sort === "priority" ? (priority[adStatus(a)] ?? 2) - (priority[adStatus(b)] ?? 2) : 0;
+    return order || (sort === "oldest" ? a.created_at.localeCompare(b.created_at) : b.created_at.localeCompare(a.created_at));
+  });
 
   return (
     <>
@@ -391,9 +436,14 @@ function RequestQueue() {
                 type="search"
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
-                placeholder="Business or promotion"
+                placeholder="Business, promotion or reference"
                 className={`${fieldStyle} mt-2`}
               />
+            </label>
+            <label className="text-sm font-semibold">Sort requests
+              <select className={`${fieldStyle} mt-2`} value={sort} onChange={event => setSort(event.target.value)}>
+                <option value="priority">Needs attention first</option><option value="newest">Newest first</option><option value="oldest">Oldest first</option>
+              </select>
             </label>
             {filter && <button type="button" onClick={() => filterBy("")} className={secondaryButton}>Clear status filter</button>}
             <button type="button" onClick={reload} className={`${secondaryButton} sm:ml-auto`} disabled={loading || busy}>

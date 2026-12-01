@@ -99,3 +99,18 @@ test('owner overview shows enrollment closed when the offer is approved but Squa
   configured = true;
   assert.equal((await (await GET(request)).json()).enrollmentOpen, true);
 });
+
+test('initial payment totals net recorded refunds and separate Sandbox from production', async () => {
+  const database = fakeDatabase({ rows: {
+    paid_enrollments: [{ id: 'a', square_environment: 'sandbox' }, { id: 'b', square_environment: 'production' }],
+    merchant_payments: [
+      { enrollment_id: 'a', amount_cents: 14900, refunded_cents: 400 },
+      { enrollment_id: 'b', amount_cents: 14900, refunded_cents: 14900 },
+    ],
+  } });
+  const { GET } = ownerRoute({ adminFor: async () => ({ id: 'owner' }), database: () => database, launchReady: () => false });
+  const response = await GET(request);
+  assert.equal(response.status, 200);
+  const { initialPayments } = await response.json();
+  assert.deepEqual(initialPayments, { sandbox: { count: 1, netCents: 14500 }, production: { count: 1, netCents: 0 } });
+});

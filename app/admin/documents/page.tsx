@@ -1,5 +1,6 @@
 'use client';
 
+import PortalWorkspace from '@/app/components/PortalWorkspace';
 import { useEffect, useState, type FormEvent } from 'react';
 import DocumentList from '@/app/documents/DocumentList';
 import { documentRequest, openDocument, type MerchantDocument } from '@/lib/documents/client';
@@ -11,6 +12,7 @@ const endpoint = '/api/admin/documents';
 
 export default function AdminDocumentsPage() {
   const [result, setResult] = useState<Result | null>(null);
+  const [search, setSearch] = useState("");
   const [merchantId, setMerchantId] = useState('');
   const [loadedMerchant, setLoadedMerchant] = useState('');
   const [message, setMessage] = useState('Checking owner access…');
@@ -40,6 +42,9 @@ export default function AdminDocumentsPage() {
   }, [merchantId, attempt]);
 
   const selected = result?.merchants.find(merchant => merchant.id === merchantId);
+  const visibleMerchants = result?.merchants.filter(merchant =>
+    merchant.id === merchantId || `${merchant.businessName ?? ""} ${merchant.email ?? ""}`.toLowerCase().includes(search.trim().toLowerCase())
+  );
   const busy = uploading || Boolean(busyId) || loading;
 
   async function upload(event: FormEvent<HTMLFormElement>) {
@@ -85,10 +90,10 @@ export default function AdminDocumentsPage() {
   }
 
   return (
-    <main className="portal-container py-8 sm:py-12">
+    <PortalWorkspace>
       <div className="space-y-6">
         <header>
-          <h1 className="text-3xl font-bold text-white">Merchant Agreements &amp; Documents</h1>
+          <h1 className="portal-heading">Merchant Agreements &amp; Documents</h1>
           <p className="mt-2 text-slate-300">Attach finalized signed PDFs to merchant accounts for private access.</p>
         </header>
         {message && <p role="status" className="text-blue-200">{message}</p>}
@@ -105,6 +110,8 @@ export default function AdminDocumentsPage() {
         )}
         <div className="grid gap-6 lg:grid-cols-[minmax(0,26rem)_minmax(0,1fr)]">
           <div className="portal-panel space-y-5 self-start p-5 sm:p-6">
+            <label htmlFor="document-merchant-search" className="block text-sm font-medium">Find a merchant</label>
+            <input id="document-merchant-search" className="portal-field" type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="Business or email" />
             <label htmlFor="document-merchant" className="block text-sm font-medium text-slate-200">Merchant</label>
             <select id="document-merchant" className="portal-field block w-full" disabled={busy || !result}
               value={merchantId} onChange={event => {
@@ -114,7 +121,7 @@ export default function AdminDocumentsPage() {
                 setMessage('Loading merchant documents…');
               }}>
               <option value="">Select a merchant</option>
-              {result?.merchants.map(merchant => (
+              {visibleMerchants?.map(merchant => (
                 <option key={merchant.id} value={merchant.id}>
                   {merchant.businessName || 'Unnamed merchant'}{merchant.email ? ' — ' + merchant.email : ''}
                 </option>
@@ -156,6 +163,6 @@ export default function AdminDocumentsPage() {
           </section>
         </div>
       </div>
-    </main>
+    </PortalWorkspace>
   );
 }

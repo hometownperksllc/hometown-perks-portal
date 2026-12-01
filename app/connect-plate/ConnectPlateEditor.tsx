@@ -2,7 +2,8 @@
 
 import Link from 'next/link';
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
-import { QRCodeCanvas } from 'qrcode.react';
+import QRCodeBlock from '@/app/dashboard/QRCodeBlock';
+import { isDevelopmentPortal } from '@/lib/portal-environment';
 import {
   businessLogoBucket,
   connectPlateInputs,
@@ -38,6 +39,7 @@ function formFromPlate(plate: Plate | null): Form {
 export default function ConnectPlateEditor({ editing = false }: { editing?: boolean }) {
   const [form, setForm] = useState<Form>(emptyForm);
   const [plate, setPlate] = useState<Plate | null>(null);
+  const [removeLogo, setRemoveLogo] = useState(false);
   const [origin, setOrigin] = useState('');
   const [loadState, setLoadState] = useState<'loading' | 'sign-in' | 'setup-required' | 'error' | 'ready'>('loading');
   const [attempt, setAttempt] = useState(0);
@@ -75,6 +77,7 @@ export default function ConnectPlateEditor({ editing = false }: { editing?: bool
         if (!active) return;
         if (!result.canPublish) { setLoadState('setup-required'); return; }
         setPlate(result.plate);
+      setRemoveLogo(false);
         setForm(formFromPlate(result.plate));
         setOrigin(window.location.origin);
         setLoadState('ready');
@@ -146,13 +149,14 @@ export default function ConnectPlateEditor({ editing = false }: { editing?: bool
       const response = await fetch('/api/update-connect-plate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` },
-        body: JSON.stringify({ ...parsed.fields, business_display_name: businessName, id: plate?.id, logoPath }),
+        body: JSON.stringify({ ...parsed.fields, business_display_name: businessName, id: plate?.id, logoPath, removeLogo: removeLogo && !logoPath ? true : undefined }),
       });
       if (response.status === 401) { setLoadState('sign-in'); return; }
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'Your Connect Plate could not be saved. Try again.');
       setNotice({ text: plate ? 'Connect Plate changes saved.' : 'Your Connect Plate is ready to share.' });
       setPlate(result.plate);
+      setRemoveLogo(false);
       setForm(formFromPlate(result.plate));
       clearLogoSelection();
     } catch (error) {
@@ -164,9 +168,10 @@ export default function ConnectPlateEditor({ editing = false }: { editing?: bool
   }
 
   const livePath = plate ? `/biz/${encodeURIComponent(plate.slug)}` : '';
-  const liveUrl = livePath && origin ? `${origin}${livePath}` : '';
+  const development = isDevelopmentPortal();
+  const liveUrl = livePath && origin ? `${development ? origin : 'https://portal.hometownperksusa.com'}${livePath}` : '';
   const title = plate || (editing && loadState !== 'ready') ? 'Edit Connect Plate' : 'Set up Connect Plate';
-  const logo = storedPublicLogoUrl(plate?.logo_url, path => getSupabase().storage.from(businessLogoBucket).getPublicUrl(path).data.publicUrl);
+  const logo = storedPublicLogoUrl(removeLogo ? null : plate?.logo_url, path => getSupabase().storage.from(businessLogoBucket).getPublicUrl(path).data.publicUrl);
 
   async function copyPublicLink() {
     try {
@@ -236,6 +241,7 @@ export default function ConnectPlateEditor({ editing = false }: { editing?: bool
                   <p id="connect-plate-logo-help" className="mt-2 text-xs text-slate-400">Optional. JPG, PNG or WebP, up to 5 MB.</p>
                   {logoSelection?.status === 'checking' && <p role="status" className="mt-2 text-sm">Checking logo…</p>}
                   {logoSelection?.status === 'invalid' && <p id="connect-plate-logo-error" role="alert" className="mt-2 text-sm text-rose-200">Choose a valid JPG, PNG or WebP image up to 5 MB.</p>}
+                  {plate?.logo_url && <button type="button" onClick={() => { clearLogoSelection(); setRemoveLogo(!removeLogo); }} className="portal-button mt-3">{removeLogo ? 'Keep current logo' : 'Remove current logo'}</button>}
                   {logoSelection && <button type="button" onClick={() => { clearLogoSelection(); logoInput.current?.focus(); }} className="portal-button mt-3">Clear selected logo</button>}
                 </div>
               </div>
@@ -249,13 +255,24 @@ export default function ConnectPlateEditor({ editing = false }: { editing?: bool
 
           <aside aria-label="Public Connect Plate" className="portal-panel min-w-0 p-5 sm:p-6">
             <h2 className="text-xl font-semibold">Public page</h2>
+            <section className="mx-auto mt-4 max-w-[18rem] rounded-3xl border border-blue-400/30 bg-slate-950 p-4 text-center" aria-label="Mobile page preview">
+              <p className="mb-2 text-xs text-slate-400">Mobile preview · unsaved changes</p>
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              {(previewUrl || logo) && <img src={previewUrl || logo || undefined} className="mx-auto mb-2 size-14 rounded-lg object-contain" alt="" />}
+              <p className="break-words text-lg font-semibold">{form.business_display_name || "Your business"}</p>
+              {form.featured_message && <p className="mt-2 whitespace-pre-line break-words text-sm text-slate-300">{form.featured_message}</p>}
+              <ul className="mt-3 space-y-1.5">
+                {connectPlateWebFields.filter(field => form[field].trim()).map(field => <li key={field} className="rounded-md bg-blue-950 px-2 py-1 text-sm">{connectPlateInputs[field]}</li>)}
+                {form.phone.trim() && <li className="rounded-md bg-blue-950 px-2 py-1 text-sm">Call</li>}
+              </ul>
+            </section>
             {liveUrl ? <>
               <p className="mt-2 text-sm text-slate-300">Share this link or scan the QR code to open your Connect Plate.</p>
-              <div className="mt-5 w-fit rounded-xl bg-white p-4"><QRCodeCanvas value={liveUrl} size={144} title="Connect Plate QR code" /></div>
+              <QRCodeBlock url={liveUrl} development={development} />
               <input ref={publicAddress} aria-label="Public page address" readOnly value={liveUrl} onFocus={event => event.currentTarget.select()}
                 className="portal-field mt-5 text-sm" />
               <div className="mt-4 flex flex-wrap gap-2">
-                <a href={livePath} target="_blank" rel="noopener noreferrer" className="portal-button portal-button-primary">Open public page</a>
+                <a href={liveUrl} target="_blank" rel="noopener noreferrer" className="portal-button portal-button-primary">Open public page</a>
                 <button onClick={() => void copyPublicLink()} className="portal-button">Copy link</button>
               </div>
               {copyStatus && <p role="status" className="mt-3 text-sm text-blue-200">{copyStatus}</p>}

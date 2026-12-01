@@ -52,7 +52,7 @@ function InquiryCard({ item }: { item: Inquiry }) {
         {item.phone && (
           <div className="min-w-0">
             <dt className="portal-muted">Phone</dt>
-            <dd className="mt-1 [overflow-wrap:anywhere]">{item.phone}</dd>
+            <dd className="mt-1 [overflow-wrap:anywhere]"><a href={`tel:${item.phone.replace(/[^+0-9]/g, '')}`} className="text-blue-300 underline">{item.phone}</a></dd>
           </div>
         )}
         <div className="min-w-0">
@@ -71,7 +71,7 @@ function InquiryCard({ item }: { item: Inquiry }) {
 }
 
 export default function InquiryInbox() {
-  const [request, setRequest] = useState({ page: 0 });
+  const [request, setRequest] = useState({ page: 0, search: '', interest: '' });
   const [total, setTotal] = useState(0);
   const [status, setStatus] = useState<InboxStatus>({ kind: 'loading' });
   const { page } = request;
@@ -86,7 +86,10 @@ export default function InquiryInbox() {
 
     async function load() {
       try {
-        const result = await ownerRequest<InboxResult>(`/api/admin/inquiries?page=${request.page}`, { signal: controller.signal });
+        const params = new URLSearchParams({ page: String(request.page) });
+        if (request.search) params.set('search', request.search);
+        if (request.interest) params.set('interest', request.interest);
+        const result = await ownerRequest<InboxResult>(`/api/admin/inquiries?${params}`, { signal: controller.signal });
         if (controller.signal.aborted) return;
         setTotal(result.total);
         setStatus({ kind: 'ready', items: result.inquiries });
@@ -108,7 +111,7 @@ export default function InquiryInbox() {
   function openPage(nextPage: number) {
     if (loading) return;
     setStatus({ kind: 'loading' });
-    setRequest({ page: nextPage });
+    setRequest(current => ({ ...current, page: nextPage }));
   }
 
   return (
@@ -126,6 +129,16 @@ export default function InquiryInbox() {
           )}
         </header>
 
+        <form className="portal-panel flex flex-wrap items-end gap-3 p-4" onSubmit={event => {
+          event.preventDefault();
+          const form = new FormData(event.currentTarget);
+          setStatus({ kind: 'loading' });
+          setRequest({ page: 0, search: String(form.get('search') ?? ''), interest: String(form.get('interest') ?? '') });
+        }}>
+          <label className="min-w-0 flex-1 text-sm">Business name<input className="portal-field mt-1" name="search" type="search" maxLength={120} /></label>
+          <label className="text-sm">Connect Plate interest<select className="portal-field mt-1" name="interest"><option value="">Any</option><option value="yes">Interested</option><option value="no">Not selected</option></select></label>
+          <button className="portal-button" disabled={loading}>Search inquiries</button>
+        </form>
         {pageCount > 1 && page < pageCount && (
           <nav className="portal-panel flex flex-wrap items-center justify-between gap-3 p-3 sm:px-4" aria-label="Inquiry pages">
             <p className="portal-muted text-sm">Page {page + 1} of {pageCount}</p>
@@ -169,7 +182,7 @@ export default function InquiryInbox() {
           </section>
         ) : (
           <div className="portal-panel flex flex-wrap items-center justify-between gap-4 p-5">
-            <p className="portal-muted" role="status">{page === 0 ? 'No inquiries yet.' : 'There are no inquiries on this page.'}</p>
+            <p className="portal-muted" role="status">{page === 0 ? (request.search || request.interest ? 'No inquiries match these filters.' : 'No inquiries yet.') : 'There are no inquiries on this page.'}</p>
             {page > 0 && <button type="button" className="portal-button" onClick={() => openPage(0)}>Back to first page</button>}
           </div>
         ))}

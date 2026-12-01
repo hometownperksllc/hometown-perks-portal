@@ -1,2 +1,17 @@
-import Link from 'next/link';
-export default function SuccessPage(){return <main className="min-h-screen bg-slate-950 text-white p-10"><h1 className="text-3xl font-bold">Check your enrollment status</h1><p className="mt-5">A checkout return does not confirm payment, save a reusable card, or activate an advertising subscription.</p><Link className="inline-block mt-6 text-blue-300 underline" href="/enroll">View verified enrollment status</Link></main>;}
+import Link from "next/link";
+import PortalWorkspace from "@/app/components/PortalWorkspace";
+
+export default function SuccessPage() {
+  return (
+    <PortalWorkspace>
+      <section className="portal-panel mx-auto max-w-2xl space-y-5 p-5 sm:p-8">
+        <h1 className="portal-heading">Check your enrollment status</h1>
+        <p className="portal-muted">Check your portal for payment confirmation and your current enrollment status.</p>
+        <div className="flex flex-wrap gap-3">
+          <Link className="portal-button portal-button-primary" href="/enroll">View enrollment status</Link>
+          <Link className="portal-button" href="/dashboard">Back to dashboard</Link>
+        </div>
+      </section>
+    </PortalWorkspace>
+  );
+}

@@ -204,3 +204,20 @@ test('gated signup validates input and keeps the duplicate-account response gene
   signupError = { status: 0 };
   assert.equal((await post(form)).status, 503);
 });
+
+test("local production-mode builds require the development database and refuse live billing", t => {
+  const keys = ['PORTAL_ORIGIN', 'NEXT_PUBLIC_SUPABASE_URL', 'SQUARE_ENVIRONMENT', 'PAID_ENROLLMENT_ENABLED', 'RECURRING_BILLING_ENABLED'];
+  const previous = keys.map(key => process.env[key]);
+  t.after(() => keys.forEach((key, index) => restoreEnv(key, previous[index])));
+  process.env.PORTAL_ORIGIN = 'http://localhost:3000';
+  process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://another-project.supabase.co';
+  const loadNextConfig = () => load('next.config.ts', { './lib/supabase-config': publicConfig });
+  assert.throws(loadNextConfig, /requires the Hometown Perks development Supabase project/);
+  process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://xmugwsvdzdjywpejoprh.supabase.co';
+  process.env.PAID_ENROLLMENT_ENABLED = 'false';
+  process.env.RECURRING_BILLING_ENABLED = 'false';
+  process.env.SQUARE_ENVIRONMENT = 'production';
+  assert.throws(loadNextConfig, /requires Square Sandbox/);
+  process.env.SQUARE_ENVIRONMENT = 'sandbox';
+  assert.doesNotThrow(loadNextConfig);
+});

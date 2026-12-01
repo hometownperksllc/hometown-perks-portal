@@ -1,5 +1,6 @@
 'use client';
 
+import PortalWorkspace from '@/app/components/PortalWorkspace';
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import Script from 'next/script';
@@ -20,6 +21,8 @@ type Config = {
   enabled: boolean;
   enrollment: { status: string } | null;
   billing?: Billing | null;
+  paymentEnvironment?: 'sandbox' | 'production';
+  payments?: { status: string; amount_cents: number; refunded_cents: number; square_updated_at: string }[];
   applicationId?: string;
   locationId?: string;
   environment?: 'sandbox' | 'production';
@@ -27,6 +30,7 @@ type Config = {
   consentVersion?: string;
 };
 type Card = Awaited<ReturnType<ReturnType<NonNullable<Window['Square']>['payments']>['card']>>;
+const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
 type Notice = { text: string; error?: boolean };
 
 async function loadBilling(signal?: AbortSignal) {
@@ -177,10 +181,10 @@ export default function BillingPage() {
   }
 
   return (
-    <main className="portal-container py-8 sm:py-12">
+    <PortalWorkspace>
       <div className="mx-auto max-w-3xl space-y-6">
         <header>
-          <h1 className="text-3xl font-bold text-white">Advertising Billing</h1>
+          <h1 className="portal-heading">Advertising Billing</h1>
           <p className="mt-2 text-slate-300">View your advertising enrollment, payment method and paid service period.</p>
         </header>
         {notice && <p role={notice.error ? 'alert' : 'status'} className={`portal-panel p-4 ${notice.error ? 'text-rose-200' : 'text-blue-200'}`}>{notice.text}</p>}
@@ -211,11 +215,21 @@ export default function BillingPage() {
                 {billing?.live_date && <div><dt className="inline font-medium text-white">Advertising began</dt> <dd className="inline">{billing.live_date}</dd></div>}
                 {billing?.renewal_start_date && <div><dt className="inline font-medium text-white">First monthly renewal date</dt> <dd className="inline">{billing.renewal_start_date}</dd></div>}
                 {billing?.paid_through && <div><dt className="inline font-medium text-white">Current paid period ends</dt> <dd className="inline">{billing.paid_through}</dd></div>}
+                {billing?.square_subscription_status && <div><dt className="inline font-medium text-white">Subscription</dt> <dd className="inline">{billing.square_subscription_status.replaceAll('_', ' ')}</dd></div>}
                 {billing?.card_last_four && <div><dt className="inline font-medium text-white">Payment method</dt> <dd className="inline">{billing.card_brand ?? 'Card'} ending {billing.card_last_four}</dd></div>}
               </dl>
               {enrollment.status === 'awaiting_payment' && <Link className="portal-button" href="/enroll">Manage enrollment</Link>}
             </section>
 
+            <section className="portal-panel space-y-3 p-5 sm:p-6">
+              <h2 className="text-xl font-semibold">Initial payment history{config?.paymentEnvironment === "sandbox" ? " · Square Sandbox" : ""}</h2>
+              {config?.payments?.length ? <ul className="divide-y divide-slate-700">{config.payments.map((payment, index) => (
+                <li key={index} className="flex flex-wrap justify-between gap-2 py-2">
+                  <span>{new Date(payment.square_updated_at).toLocaleDateString()} · {payment.status.replaceAll("_", " ")}</span>
+                  <span>{usd.format(payment.amount_cents / 100)}{payment.refunded_cents > 0 ? ` · ${usd.format(payment.refunded_cents / 100)} refunded` : ""}</span>
+                </li>
+              ))}</ul> : <p className="portal-muted">No initial payment records are available.</p>}
+            </section>
             {canSetUpCard && (
               <section className="portal-panel space-y-4 p-5 sm:p-6">
                 <h2 className="text-xl font-semibold text-white">Authorize monthly renewal</h2>
@@ -266,6 +280,6 @@ export default function BillingPage() {
           </form>
         </dialog>
       </div>
-    </main>
+    </PortalWorkspace>
   );
 }

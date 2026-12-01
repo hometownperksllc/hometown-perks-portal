@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
 import { expect } from "@playwright/test";
 
-export const origin = "http://localhost:3100";
+export const origin = `http://localhost:${Number(process.env.PORTAL_E2E_PORT ?? 3100)}`;
 export const projectOrigin = "https://xmugwsvdzdjywpejoprh.supabase.co";
 const publishableKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;

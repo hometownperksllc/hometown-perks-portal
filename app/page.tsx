@@ -1,3 +1,4 @@
+import { publicWebsite } from "@/lib/portal-environment";
 const plans = [{
   name: "Founding Advertiser",
   price: "$149/mo",
@@ -35,7 +36,7 @@ export default function Home() {
               View Launch Offer
             </a>
 
-            <a href="https://www.hometownperksusa.com/merchant-signup" style={secondaryButton}>
+            <a href={publicWebsite("/merchant-signup")} style={secondaryButton}>
               Become a Founding Advertiser
             </a>
           </div>
@@ -103,7 +104,7 @@ export default function Home() {
                 ))}
               </ul>
 
-              <a href="https://www.hometownperksusa.com/merchant-signup" style={primaryButton}>
+              <a href={publicWebsite("/merchant-signup")} style={primaryButton}>
                 Become a Founding Advertiser
               </a>
             </div>
@@ -135,7 +136,7 @@ export default function Home() {
           No payment or subscription is required to register interest. We will confirm your package before your ad goes live.
         </p>
 
-        <a href="https://www.hometownperksusa.com/merchant-signup" style={primaryButton}>
+        <a href={publicWebsite("/merchant-signup")} style={primaryButton}>
           Register Your Interest
         </a>
       </section>

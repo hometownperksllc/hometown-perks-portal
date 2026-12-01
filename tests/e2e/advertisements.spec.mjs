@@ -82,14 +82,19 @@ test("owner and merchant take an advertisement from request through revision and
       await expect(timeline.getByLabel("Business name")).toHaveValue(merchant.businessName);
       await timeline.getByLabel("Promotion title", { exact: false }).fill(title);
       await timeline.getByLabel("Advertisement instructions").fill(instructions);
+      await timeline.getByLabel("Requested start (optional)").fill("2099-06-10");
+      await timeline.getByLabel("Requested end (optional)").fill("2099-06-12");
       const field = timeline.getByLabel("Upload images or PDFs");
       await field.setInputFiles({ name: "invalid.txt", mimeType: "text/plain", buffer: Buffer.from("Synthetic invalid file.") });
       await expect(timeline.getByRole("main").getByRole("alert")).toContainText(/JPG|PNG|PDF/);
       await field.setInputFiles([await largeImage(timeline), pdf("offer-details.pdf")]);
       await timeline.getByRole("button", { name: "Submit advertisement request" }).click();
       await expect(timeline.getByText(/advertisement request (was )?submitted|request sent/i)).toBeVisible();
-      await timeline.goto("/ad-timeline");
+      await expect(timeline.getByText(/^AD-[A-F0-9-]+$/)).toBeVisible();
+      await timeline.getByRole("link", { name: "Track the request" }).click();
+      await expect(timeline).toHaveURL(/#request-/);
       await expect(currentStage(timeline, title)).toContainText("Request Submitted");
+      await expect(timeline.getByText(/2099-06-10 to 2099-06-12/)).toBeVisible();
 
       const { data, error } = await db.from("ad_requests")
         .select("id,status,uploaded_files").eq("user_id", merchant.id).eq("promotion_title", title).single();
@@ -220,6 +225,8 @@ test("owner and merchant take an advertisement from request through revision and
       await requestAt(queue, title).getByLabel("Send a replacement proof").setInputFiles(png("revised-proof.png"));
       await requestAt(queue, title).getByRole("button", { name: "Send proof for review" }).click();
       await expect(requestAt(queue, title).getByRole("link", { name: "View revised-proof.png (opens in a new tab)" })).toBeVisible();
+      await requestAt(queue, title).getByRole("button", { name: "Load earlier uploads" }).click();
+      await expect(requestAt(queue, title).getByRole("link", { name: "View first-proof.png (opens in a new tab)" })).toBeVisible();
       const oldProof = await merchantClient.storage.from("ad-previews").createSignedUrl(firstProof, 30);
       expect(Boolean(oldProof.error)).toBe(true);
     });

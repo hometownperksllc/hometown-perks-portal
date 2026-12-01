@@ -14,11 +14,15 @@ export async function GET(request: Request) {
     if (error) throw error;
     if (!enrollment) return Response.json({ enabled: false, enrollment: null }, { headers: noStore });
 
-    const { data: billing, error: billingError } = await db.from('enrollment_billing')
-      .select('card_last_four,card_brand,consent_at,live_date,renewal_start_date,square_subscription_status,cancellation_requested_at,cancellation_confirmed_at,paid_through')
-      .eq('enrollment_id', enrollment.id)
-      .maybeSingle();
-    if (billingError) throw billingError;
+    const [billingResult, paymentsResult] = await Promise.all([
+      db.from('enrollment_billing')
+        .select('card_last_four,card_brand,consent_at,live_date,renewal_start_date,square_subscription_status,cancellation_requested_at,cancellation_confirmed_at,paid_through')
+        .eq('enrollment_id', enrollment.id).maybeSingle(),
+      db.from('merchant_payments').select('status,amount_cents,refunded_cents,square_updated_at')
+        .eq('enrollment_id', enrollment.id).order('square_updated_at', { ascending: false }).limit(10),
+    ]);
+    if (billingResult.error || paymentsResult.error) throw Error('Billing records are unavailable');
+    const billing = billingResult.data;
 
     const environment = process.env.SQUARE_ENVIRONMENT;
     const applicationId = process.env.SQUARE_APPLICATION_ID ?? process.env.NEXT_PUBLIC_SQUARE_APPLICATION_ID
@@ -30,6 +34,8 @@ export async function GET(request: Request) {
       enabled,
       enrollment: { status: enrollment.status, launch_started_at: enrollment.launch_started_at },
       billing,
+      paymentEnvironment: enrollment.square_environment,
+      payments: paymentsResult.data ?? [],
       consentVersion: RECURRING_CONSENT_VERSION,
       consentText: RECURRING_CONSENT_TEXT,
       ...(enabled ? { applicationId, locationId, environment } : {}),

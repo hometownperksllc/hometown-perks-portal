@@ -9,7 +9,7 @@ const merchantLinks = [
   { href: "/dashboard", label: "Dashboard", paths: ["/dashboard"] },
   { href: "/ad-timeline", label: "Advertising", paths: ["/ad-timeline", "/ad-request"] },
   { href: "/connect-plate", label: "Connect Plate", paths: ["/connect-plate", "/edit-connect-plate", "/analytics"] },
-  { href: "/billing", label: "Billing", paths: ["/billing", "/enroll"] },
+  { href: "/billing", label: "Billing", paths: ["/billing", "/enroll", "/success"] },
   { href: "/documents", label: "Documents", paths: ["/documents"] },
 ];
 

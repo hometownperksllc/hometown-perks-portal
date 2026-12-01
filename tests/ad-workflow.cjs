@@ -256,3 +256,20 @@ test("timeline progress handles revision and running stages, and uploads retain 
   assert.match(workflow.validateAdUpload({ type: "image/png", size: 10 * 1024 * 1024 + 1 }), /10 MB/);
   assert.match(workflow.validateAdUpload({ type: "text/plain", size: 20 }), /PDF/);
 });
+
+test('requested dates are optional, real calendar days and ordered', () => {
+  assert.equal(workflow.validRequestedDates(undefined, ''), true);
+  assert.equal(workflow.validRequestedDates('2028-02-29', '2028-03-03'), true);
+  for (const [start, end] of [['2026-02-29',null], ['2026-12-10','2026-12-01'], ['0000-01-01',null], [1234,'2026-12-01']]) {
+    assert.equal(workflow.validRequestedDates(start, end), false);
+  }
+});
+
+test("new advertisements reject blank titles and reversed requested dates", async () => {
+  const { merchant } = harness();
+  const fields = { id: ids.ad, title: " ", notes: "Synthetic request", files: [] };
+  assert.equal((await merchant.POST(request("POST", ids.merchant, fields))).status, 400);
+  assert.equal((await merchant.POST(request("POST", ids.merchant, {
+    ...fields, title: "Synthetic promotion", requestedStart: "2026-12-03", requestedEnd: "2026-12-01",
+  }))).status, 400);
+});

@@ -19,6 +19,8 @@ const linkLabels = {
   phone: 'Call business',
 };
 
+const linkIcons = { website: "🌐", facebook: "f", instagram: "◎", google_review: "★", phone: "☎" };
+
 type Props = { params: Promise<{ slug: string }> };
 
 const getBusiness = cache(async (slug: string) => {
@@ -70,7 +72,7 @@ export default async function BusinessPage({ params }: Props) {
         {links.length > 0 && (
           <nav aria-label="Business links" className="grid gap-3 px-6 py-6 sm:px-10">
             {links.map(({ href, type }) => (
-              <LinkTracker key={type} href={href} linkType={type} slug={business.slug}>{linkLabels[type]}</LinkTracker>
+              <LinkTracker key={type} href={href} linkType={type} slug={business.slug}><span className="inline-flex items-center gap-3"><span aria-hidden="true" className="grid size-7 place-items-center rounded bg-blue-900/70">{linkIcons[type]}</span>{linkLabels[type]}</span></LinkTracker>
             ))}
           </nav>
         )}
