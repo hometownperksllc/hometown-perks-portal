@@ -1,3 +1,4 @@
+import {isStoredAdFile} from '@/lib/ad-storage';
 import {adminFor,database,square,squareEnvironment} from '@/lib/billing/server';
 import {stopRenewal} from '@/lib/billing/cancellation';
 import {recurringEnabled,localDate,validMonthlyPlan} from '@/lib/billing/recurring';
@@ -11,12 +12,25 @@ export async function POST(request:Request){
   const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   if(body?.confirmAdLive!==true || typeof body.enrollmentId!=='string' || !uuid.test(body.enrollmentId)
    || typeof body.adRequestId!=='string' || !uuid.test(body.adRequestId))return Response.json({error:'Confirm the approved ad is live at every contracted location.'},{status:400});
+  const db=database(),environment=squareEnvironment();
+  const enrollment=await db.from('paid_enrollments').select('user_id')
+   .eq('id',body.enrollmentId).eq('square_environment',environment).maybeSingle();
+  if(enrollment.error)throw enrollment.error;
+  if(!enrollment.data)return Response.json({error:'Enrollment is unavailable in this environment.'},{status:409});
+  const ad=await db.from('ad_requests').select('status,merchant_approval_status,preview_url,approved_at')
+   .eq('id',body.adRequestId).eq('user_id',enrollment.data.user_id).maybeSingle();
+  if(ad.error)throw ad.error;
+  if(!ad.data?.preview_url || !ad.data.approved_at || ad.data.merchant_approval_status!=='Approved'
+   || !['Approved','Scheduled','Running'].includes(ad.data.status)
+   || !await isStoredAdFile(db,'ad-previews',ad.data.preview_url,ad.data.approved_at)){
+   return Response.json({error:'Activation requires the current stored proof to be approved by the enrolled merchant.'},{status:409});
+  }
   const planId=process.env.SQUARE_MONTHLY_PLAN_VARIATION_ID;if(!planId)throw new Error();
-  const client=square(),db=database();provider=client;
+  const client=square();provider=client;
   const plan=await client.catalog.object.get({objectId:planId});
   const object=plan.object;
   if(!object || object.type!=='SUBSCRIPTION_PLAN_VARIATION' || object.isDeleted || !validMonthlyPlan(object.subscriptionPlanVariationData?.phases))throw new Error();
-  const {data:b,error}=await db.rpc('prepare_recurring_activation',{p_enrollment_id:body.enrollmentId,p_environment:squareEnvironment(),p_live_date:localDate(),p_ad_request_id:body.adRequestId});
+  const {data:b,error}=await db.rpc('prepare_recurring_activation',{p_enrollment_id:body.enrollmentId,p_environment:environment,p_live_date:localDate(),p_ad_request_id:body.adRequestId});
   if(error)return Response.json({error:'Activation requires verified prepayment, saved autopay consent, signed installed hosts, and approved creative.'},{status:409});
   if(b.square_subscription_id)return Response.json({success:true,firstRenewalDate:b.renewal_start_date});
   const response=await client.subscriptions.create({idempotencyKey:b.operation_id,locationId:process.env.SQUARE_LOCATION_ID!,planVariationId:planId,customerId:b.square_customer_id,cardId:b.square_card_id,startDate:b.renewal_start_date,monthlyBillingAnchorDate:Number(b.renewal_start_date.slice(8,10)),timezone:'America/New_York'});

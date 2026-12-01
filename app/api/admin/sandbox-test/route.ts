@@ -1,32 +1,38 @@
 import {adminFor,database} from '@/lib/billing/server';
-import {sandboxClient} from '@/lib/billing/sandbox';
+import {sandboxClient,sandboxConfiguration} from '@/lib/billing/sandbox';
 import {firstRenewalDate,localDate} from '@/lib/billing/recurring';
 import {stopRenewal} from '@/lib/billing/cancellation';
 import {readSandboxStatus} from '@/lib/billing/sandbox-status';
 import {validId} from '@/lib/documents/files';
 export const maxDuration=60;
 export async function GET(request:Request){
- try{if(!await adminFor(request))return Response.json({error:'Owner access required.'},{status:403});
- const {data,error}=await database().from('square_sandbox_runs').select('id,live_date,renewal_start_date,payment_status,refund_status,subscription_status,stage,webhook_payment_seen_at,webhook_refund_seen_at,last_error_code,square_payment_id,square_subscription_id').order('created_at',{ascending:false}).limit(10);
- if(error)throw error;
- const configured=!!process.env.SQUARE_SANDBOX_ACCESS_TOKEN&&!!process.env.SQUARE_SANDBOX_LOCATION_ID;
- const client=configured?sandboxClient():null;
- const runs=await Promise.all((data??[]).map(async row=>{
-  const {square_payment_id,square_subscription_id,...saved}=row;
-  if(!client)return saved;
-  try{return {...saved,...await readSandboxStatus(client,{paymentId:square_payment_id,subscriptionId:square_subscription_id},process.env.SQUARE_SANDBOX_LOCATION_ID!)};}
-  catch{return {...saved,provider_check_error:true};}
- }));
- return Response.json({configured,runs},{headers:{'Cache-Control':'no-store'}});
- }catch{return Response.json({error:'Sandbox test status unavailable.'},{status:503});}
+ const headers={'Cache-Control':'private, no-store'};
+ try{
+  const owner=await adminFor(request);
+  if(!owner)return Response.json({error:'Owner access required.'},{status:403,headers});
+  const {data,error}=await database().from('square_sandbox_runs').select('id,owner_user_id,live_date,renewal_start_date,payment_status,refund_status,subscription_status,stage,webhook_payment_seen_at,webhook_refund_seen_at,last_error_code,square_payment_id,square_subscription_id').order('created_at',{ascending:false}).limit(10);
+  if(error)throw error;
+  const config=sandboxConfiguration();
+  const client=config?sandboxClient():null;
+  const runs=await Promise.all((data??[]).map(async row=>{
+   const {owner_user_id,square_payment_id,square_subscription_id,...saved}=row;
+   const run={...saved,can_retry:owner_user_id===owner.id && saved.stage!=='completed'};
+   if(!client || !config || (!square_payment_id && !square_subscription_id))return run;
+   try{return {...run,...await readSandboxStatus(client,{paymentId:square_payment_id,subscriptionId:square_subscription_id},config.locationId)};}
+   catch{return {...run,provider_check_error:true};}
+  }));
+  return Response.json({configured:!!config,runs},{headers});
+ }catch{return Response.json({error:'Sandbox test status unavailable.'},{status:503,headers});}
 }
 export async function POST(request:Request){
  let stage='authorization',runId:string|undefined,ownerId:string|undefined;
  try{
   const owner=await adminFor(request);if(!owner)return Response.json({error:'Owner access required.'},{status:403});
   const body=await request.json().catch(()=>null);if(!validId(body?.runId))return Response.json({error:'Invalid test run.'},{status:400});
+  const config=sandboxConfiguration();
+  if(!config)return Response.json({error:'Square sandbox credentials have not been connected yet.'},{status:503});
   const requestedRunId=body.runId,ownerUserId=owner.id;
-  runId=requestedRunId;const client=sandboxClient(),db=database(),locationId=process.env.SQUARE_SANDBOX_LOCATION_ID!;
+  runId=requestedRunId;const client=sandboxClient(),db=database(),locationId=config.locationId;
   const today=localDate();
   const created=await db.from('square_sandbox_runs').upsert({id:runId,owner_user_id:owner.id,live_date:today,renewal_start_date:firstRenewalDate(today)},{onConflict:'id',ignoreDuplicates:true});if(created.error)throw created.error;
   const {data:run,error}=await db.from('square_sandbox_runs').select('*').eq('id',runId).eq('owner_user_id',owner.id).maybeSingle();if(error)throw error;
@@ -59,7 +65,7 @@ export async function POST(request:Request){
   stage='refund_test_payment';
   const refund=await client.refunds.refundPayment({idempotencyKey:`refund-${runId}`,paymentId:payment.payment.id,amountMoney:{amount:BigInt(14900),currency:'USD'},reason:'Sandbox smoke test cleanup'});
   if(!refund.refund?.id)throw new Error();await save({refund_status:refund.refund.status});
-  stage='completed';await save({});return Response.json({success:true,runId,firstRenewalDate:run.renewal_start_date});
+  stage='completed';await save({last_error_code:null});return Response.json({success:true,runId,firstRenewalDate:run.renewal_start_date});
  }catch(error){
   const details=error as {statusCode?:number;errors?:{code?:string}[]};const code=details.errors?.[0]?.code;
   console.error('[square_sandbox] test_failed',{stage,statusCode:typeof details?.statusCode==='number'?details.statusCode:null,code:code&&/^[A-Z0-9_]{1,40}$/.test(code)?code:null});

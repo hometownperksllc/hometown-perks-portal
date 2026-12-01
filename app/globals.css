@@ -199,5 +199,10 @@ body {
     justify-content: start;
   }
 
-  .portal-nav-link { padding: .5rem .6rem; }
+  .portal-nav-link {
+    display: inline-flex;
+    min-height: 2.75rem;
+    align-items: center;
+    padding: .5rem .6rem;
+  }
 }

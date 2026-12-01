@@ -69,8 +69,9 @@ function checkoutApi(db, create) {
     settings: async () => config,
     launchReady: () => true,
     database: () => db,
-    squareEnvironment: () => 'sandbox',
-    billingOrigin: () => 'https://portal.example.test',
+    squareCheckoutConfiguration: () => ({
+      environment: 'sandbox', locationId: 'fixture-location', redirectUrl: 'https://portal.example.test/enroll?checkout=returned',
+    }),
     square: () => ({ checkout: { paymentLinks: { create } } }),
   } });
 }
@@ -97,6 +98,7 @@ test('checkout preserves an existing merchant account and reuses the persisted l
     providerCalls++;
     assert.equal(request.idempotencyKey, reservation.id);
     assert.deepEqual(request.quickPay.priceMoney, { amount: 14900n, currency: 'USD' });
+    assert.equal(request.quickPay.locationId, 'fixture-location');
     return { paymentLink: { url, id: 'link-id', orderId: 'order-id' } };
   });
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -132,6 +134,42 @@ test('checkout returns a client error for malformed business and consent data', 
   const api = checkoutApi(null, () => assert.fail('no provider calls expected'));
   assert.equal((await api.POST(post('/api/enrollment/checkout', null))).status, 400);
   assert.equal((await api.POST(post('/api/enrollment/checkout', { ...checkoutBody, acceptTerms: false }))).status, 400);
+});
+
+test('unconfigured payment callbacks keep enrollment closed and avoid recording a reservation', async t => {
+  enableEnrollment(t);
+  const server = {
+    userFor: async () => user,
+    database: () => assert.fail('reservation write started'),
+    square: () => assert.fail('Square called'),
+    settings: async () => config,
+    launchReady: () => true,
+    squareCheckoutConfiguration: () => { throw new Error('no payment callback'); },
+  };
+  const availability = load('app/api/enrollment/config/route.ts', { '@/lib/billing/server': server });
+  const checkout = load('app/api/enrollment/checkout/route.ts', { '@/lib/billing/server': server });
+  const response = await availability.GET();
+  assert.deepEqual(await response.json(), { enabled: false });
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.equal((await checkout.POST(post('/api/enrollment/checkout', checkoutBody))).status, 503);
+});
+
+test('an approved offer with checkout configured returns only the public enrollment terms', async t => {
+  enableEnrollment(t);
+  const { GET } = load('app/api/enrollment/config/route.ts', { '@/lib/billing/server': {
+    squareCheckoutConfiguration: () => ({ locationId: 'fixture-location' }),
+    settings: async () => ({ ...config, updated_at: 'private-administration-timestamp' }),
+    launchReady: () => true,
+  } });
+  const response = await GET();
+  assert.deepEqual(await response.json(), {
+    enabled: true,
+    amountCents: config.amount_cents,
+    termsVersion: config.terms_version,
+    termsText: config.terms_text,
+    launchDeadline: config.launch_deadline,
+    locations: config.confirmed_locations,
+  });
 });
 
 const recurring = load('lib/billing/recurring.ts');
@@ -256,4 +294,86 @@ test('billing keeps an account status visible when Square is disabled or absent'
   assert.equal(body.enabled, false);
   assert.deepEqual(body.enrollment, { status: 'paid_pending_launch' });
   assert.equal('locationId' in body, false);
+});
+
+test('owner activation checks the current stored proof for the exact enrolled merchant ad', async t => {
+  const enrollmentId = '11111111-1111-4111-8111-111111111111';
+  const adRequestId = '22222222-2222-4222-8222-222222222222';
+  const preview = 'merchant-account/current-proof.pdf';
+  const workflow = load('lib/ad-workflow.ts');
+  const storage = load('lib/ad-storage.ts', { 'server-only': {}, './ad-workflow': workflow });
+  const queries = [];
+  let proof;
+  let proofChecks = 0;
+  const db = mockDatabase(query => {
+    queries.push(query);
+    if (query.table === 'paid_enrollments') return { data: { user_id: user.id } };
+    return { data: {
+      status: 'Scheduled', merchant_approval_status: 'Approved', preview_url: preview, approved_at: '2026-12-01T12:00:00Z',
+    } };
+  });
+  db.storage = {
+    from(bucket) {
+      assert.equal(bucket, 'ad-previews');
+      return { info: async path => {
+        proofChecks++;
+        assert.equal(path, preview);
+        return proof;
+      } };
+    },
+  };
+  let providerLookups = 0;
+  const rpcCalls = [];
+  db.rpc = async (name, args) => {
+    rpcCalls.push([name, args]);
+    return { data: { square_subscription_id: 'fixture-subscription', renewal_start_date: '2026-12-31' } };
+  };
+  const planId = process.env.SQUARE_MONTHLY_PLAN_VARIATION_ID;
+  process.env.SQUARE_MONTHLY_PLAN_VARIATION_ID = 'fixture-plan';
+  t.after(() => {
+    if (planId === undefined) delete process.env.SQUARE_MONTHLY_PLAN_VARIATION_ID;
+    else process.env.SQUARE_MONTHLY_PLAN_VARIATION_ID = planId;
+  });
+  const api = load('app/api/admin/activate/route.ts', {
+    '@/lib/ad-storage': storage,
+    '@/lib/billing/server': {
+      adminFor: async () => ({ id: 'owner' }), database: () => db,
+      squareEnvironment: () => 'sandbox',
+      square: () => ({ catalog: { object: { get: async () => {
+        providerLookups++;
+        return { object: {
+          type: 'SUBSCRIPTION_PLAN_VARIATION',
+          subscriptionPlanVariationData: { phases: [{
+            cadence: 'MONTHLY', pricing: { type: 'STATIC', priceMoney: { amount: 14900n, currency: 'USD' } },
+          }] },
+        } };
+      } } } }),
+    },
+    '@/lib/billing/cancellation': {},
+    '@/lib/billing/recurring': { ...recurring, recurringEnabled: () => true },
+  });
+  const body = { enrollmentId, adRequestId, confirmAdLive: true };
+  proof = { data: null, error: { status: 404 } };
+  assert.equal((await api.POST(post('/api/admin/activate', body))).status, 409);
+  proof = { data: { size: 100, contentType: 'application/pdf', lastModified: '2026-12-01T12:01:00Z' } };
+  assert.equal((await api.POST(post('/api/admin/activate', body))).status, 409);
+  assert.equal(providerLookups, 0);
+  assert.equal(rpcCalls.length, 0);
+
+  proof.data.lastModified = '2026-12-01T11:59:59Z';
+  const verified = await api.POST(post('/api/admin/activate', body));
+  assert.equal(verified.status, 200);
+  assert.deepEqual(await verified.json(), { success: true, firstRenewalDate: '2026-12-31' });
+  assert.equal(providerLookups, 1);
+  assert.equal(rpcCalls.length, 1);
+  assert.equal(rpcCalls[0][1].p_ad_request_id, adRequestId);
+  assert.equal(proofChecks, 3);
+  assert.deepEqual(queries.map(({ table, filters }) => [table, filters]), [
+    ['paid_enrollments', { id: enrollmentId, square_environment: 'sandbox' }],
+    ['ad_requests', { id: adRequestId, user_id: user.id }],
+    ['paid_enrollments', { id: enrollmentId, square_environment: 'sandbox' }],
+    ['ad_requests', { id: adRequestId, user_id: user.id }],
+    ['paid_enrollments', { id: enrollmentId, square_environment: 'sandbox' }],
+    ['ad_requests', { id: adRequestId, user_id: user.id }],
+  ]);
 });

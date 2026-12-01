@@ -58,6 +58,7 @@ export default function AccountOverview({ analytics = false }: { analytics?: boo
   const router = useRouter();
   const [state, setState] = useState<State>({ status: "loading" });
   const [attempt, setAttempt] = useState(0);
+  const [refreshing, setRefreshing] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -96,6 +97,8 @@ export default function AccountOverview({ analytics = false }: { analytics?: boo
         if (!controller.signal.aborted) {
           setState({ status: "error", message: "Account data could not be loaded. Please try again." });
         }
+      } finally {
+        if (!controller.signal.aborted) setRefreshing(false);
       }
     }
 
@@ -106,10 +109,24 @@ export default function AccountOverview({ analytics = false }: { analytics?: boo
   const data = state.status === "ready" ? state.data : null;
   const plateHref = data?.plateSlug ? `/biz/${encodeURIComponent(data.plateSlug)}` : null;
   const plateEditorHref = plateHref ? "/edit-connect-plate" : "/connect-plate";
+  const analyticsStats = data && analytics ? [
+    { label: "Page views", value: data.counts.views },
+    { label: "Website clicks", value: data.counts.website },
+    { label: "Review link clicks", value: data.counts.reviews },
+    { label: "Facebook clicks", value: data.counts.facebook },
+    { label: "Instagram clicks", value: data.counts.instagram },
+    { label: "Phone link clicks", value: data.counts.phone },
+  ] : null;
+  const hasAnalytics = !!analyticsStats && (!!plateHref || analyticsStats.some(stat => stat.value > 0));
   const plateActions = (
     <div className="flex flex-wrap gap-2">
       <Link href={plateEditorHref} className="portal-button">{plateHref ? "Edit Connect Plate" : "Set up Connect Plate"}</Link>
       {plateHref && <Link href={plateHref} className="portal-button" target="_blank" rel="noopener noreferrer">Open public page <span aria-hidden="true">↗</span></Link>}
+      {hasAnalytics && (
+        <button className="portal-button" disabled={refreshing} onClick={() => { setRefreshing(true); setAttempt(value => value + 1); }}>
+          {refreshing ? "Refreshing…" : "Refresh analytics"}
+        </button>
+      )}
     </div>
   );
 
@@ -139,17 +156,19 @@ export default function AccountOverview({ analytics = false }: { analytics?: boo
           </section>
         )}
 
-        {data && analytics && (
+        {data && analyticsStats && (
           <>
-            <Statistics heading="Recorded activity" stats={[
-              { label: "Page views", value: data.counts.views },
-              { label: "Website clicks", value: data.counts.website },
-              { label: "Review link clicks", value: data.counts.reviews },
-              { label: "Facebook clicks", value: data.counts.facebook },
-              { label: "Instagram clicks", value: data.counts.instagram },
-              { label: "Phone link clicks", value: data.counts.phone },
-            ]} />
-            <p className="portal-muted max-w-2xl text-sm">All-time activity for your business. Page views and link clicks can include repeat visits and automated traffic and exclude screen-ad impressions.</p>
+            {hasAnalytics ? (
+              <>
+                <Statistics heading="Recorded activity" stats={analyticsStats} />
+                <p className="portal-muted max-w-2xl text-sm">All-time activity for your business. Page views and link clicks can include repeat visits and automated traffic and exclude screen-ad impressions.</p>
+              </>
+            ) : (
+              <section className="portal-panel space-y-2 p-5 sm:p-7">
+                <h2 className="text-xl font-semibold">Your Connect Plate is unpublished</h2>
+                <p className="portal-muted">Publish your page to start recording visits and link clicks.</p>
+              </section>
+            )}
             {data.isOwner && <Link className="portal-button" href="/admin">Owner dashboard</Link>}
           </>
         )}

@@ -58,13 +58,17 @@ test('recovery requires a complete recovery link before starting an isolated aut
 });
 
 test('a recovery auth error never opens the password form', async () => {
+  let status = 401;
   const { openRecoverySession } = load('lib/password-recovery.ts', {
     './supabase-config': { publicSupabaseConfig: () => ({ url, key: 'sb_publishable_fixture' }) },
     '@supabase/supabase-js': { createClient: () => ({
-      auth: { setSession: async () => ({ error: { status: 401 }, data: { session: null, user: null } }) },
+      auth: { setSession: async () => ({ error: { status }, data: { session: null, user: null } }) },
     }) },
   });
   assert.deepEqual(await openRecoverySession(recoveryFragment), { status: 'invalid' });
+  for (status of [0, 429, 503]) {
+    assert.deepEqual(await openRecoverySession(recoveryFragment), { status: 'unavailable' });
+  }
 });
 
 test('the public build accepts publishable and legacy anon keys and rejects privileged keys', async (t) => {
@@ -94,7 +98,9 @@ test('the public build accepts publishable and legacy anon keys and rejects priv
 
 test('server authorization requires a confirmed account and the account’s own admin membership', async () => {
   let authenticatedUser = { ...confirmedUser, is_anonymous: true };
+  let authError = null;
   let membership = null;
+  let membershipError = null;
   const lookups = [];
   const previous = { url: process.env.NEXT_PUBLIC_SUPABASE_URL, key: process.env.SUPABASE_SECRET_KEY };
   process.env.NEXT_PUBLIC_SUPABASE_URL = url;
@@ -103,11 +109,12 @@ test('server authorization requires a confirmed account and the account’s own 
     const { userFor, adminFor } = load('lib/billing/server.ts', {
       'server-only': {},
       '../supabase-config': { ...publicConfig, publicSupabaseConfig: () => ({ url, key: 'sb_publishable_fixture' }) },
+      './recurring': load('lib/billing/recurring.ts'),
       '@supabase/supabase-js': { createClient(_url, key) {
         if (key === 'sb_publishable_fixture') {
           return { auth: { async getUser(token) {
             lookups.push(['auth', token]);
-            return { data: { user: authenticatedUser }, error: null };
+            return { data: { user: authenticatedUser }, error: authError };
           } } };
         }
         assert.equal(key, 'sb_secret_fixture');
@@ -116,7 +123,7 @@ test('server authorization requires a confirmed account and the account’s own 
           return {
             select() { return this; },
             eq(field, id) { lookups.push([field, id]); return this; },
-            async maybeSingle() { return { data: membership, error: null }; },
+            async maybeSingle() { return { data: membership, error: membershipError }; },
           };
         } };
       } },
@@ -137,6 +144,15 @@ test('server authorization requires a confirmed account and the account’s own 
       ['auth', 'fixture-token'], ['user_id', confirmedUser.id],
       ['auth', 'fixture-token'], ['user_id', confirmedUser.id],
     ]);
+
+    membershipError = new Error('test DB is unavailable');
+    await assert.rejects(adminFor(request('Bearer fixture-token')), /Administrator access could not be checked/);
+    authError = { status: 401 };
+    assert.equal(await userFor(request('Bearer fixture-token')), null);
+    for (const status of [0, 429, 503]) {
+      authError = { status };
+      await assert.rejects(userFor(request('Bearer fixture-token')), /Authentication service is unavailable/);
+    }
   } finally {
     restoreEnv('NEXT_PUBLIC_SUPABASE_URL', previous.url);
     restoreEnv('SUPABASE_SECRET_KEY', previous.key);
@@ -184,4 +200,7 @@ test('gated signup validates input and keeps the duplicate-account response gene
   assert.equal(second.status, 200);
   assert.deepEqual(await first.json(), await second.json());
   assert.equal(signupCalls, 2);
+
+  signupError = { status: 0 };
+  assert.equal((await post(form)).status, 503);
 });

@@ -9,6 +9,7 @@ import { AD_TEXT_LIMIT, adProgress, adStatus, canReviewAd, type AdDecision } fro
 import { getSupabase } from "@/lib/supabase";
 
 type Review = { request: SignedAdRequest; decision: AdDecision };
+type ReviewIssue = { message: string; canRefresh?: boolean };
 type PageState = { kind: "loading" | "signed-out" | "error" } | { kind: "ready"; requests: SignedAdRequest[] };
 
 const dateFormatter = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
@@ -33,7 +34,7 @@ export default function AdTimelinePage() {
   const [feedback, setFeedback] = useState("");
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
-  const [error, setError] = useState("");
+  const [reviewIssue, setReviewIssue] = useState<ReviewIssue | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
@@ -55,24 +56,24 @@ export default function AdTimelinePage() {
 
   function openReview(request: SignedAdRequest, decision: AdDecision) {
     setFeedback("");
-    setError("");
+    setReviewIssue(null);
     setMessage("");
     setReview({ request, decision });
   }
 
   async function submitReview(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!review || saving) return;
+    if (!review || saving || reviewIssue?.canRefresh) return;
     if (review.decision === "Changes Requested" && !feedback.trim()) {
-      setError("Enter a description of the changes you need.");
+      setReviewIssue({ message: "Enter a description of the changes you need." });
       return;
     }
     setSaving(true);
-    setError("");
+    setReviewIssue(null);
     try {
       const { data: { session } } = await getSupabase().auth.getSession();
       if (!session) {
-        setError("Your session expired. Sign in again before submitting your review.");
+        setReviewIssue({ message: "Your session expired. Sign in again before submitting your review." });
         return;
       }
       const response = await fetch("/api/merchant/ad-requests", {
@@ -82,7 +83,7 @@ export default function AdTimelinePage() {
       });
       const result = await response.json() as { request?: AdRequest; error?: string };
       if (!response.ok || !result.request) {
-        setError(result.error || "Unable to save your review. Try again.");
+        setReviewIssue({ message: result.error || "Unable to save your review. Try again.", canRefresh: response.status === 409 });
         return;
       }
       const updated = result.request;
@@ -99,7 +100,7 @@ export default function AdTimelinePage() {
       setMessage(review.decision === "Approved" ? "Your design approval was saved." : "Your revision request was sent to Hometown Perks.");
       dialog.current?.close();
     } catch {
-      setError("Unable to save your review. Try again.");
+      setReviewIssue({ message: "Unable to save your review. Try again." });
     } finally {
       setSaving(false);
     }
@@ -182,7 +183,7 @@ export default function AdTimelinePage() {
 
       <dialog ref={dialog} className={styles.dialog} aria-labelledby="ad-review-title" aria-describedby="ad-review-description"
         onCancel={(event) => { if (saving) event.preventDefault(); }}
-        onClose={() => { setReview(null); setFeedback(""); setError(""); }}>
+        onClose={() => { setReview(null); setFeedback(""); setReviewIssue(null); }}>
         <form onSubmit={submitReview} className={styles.form}>
           <div>
             <h2 id="ad-review-title">{review?.decision === "Approved" ? "Approve design?" : "Request design changes"}</h2>
@@ -192,12 +193,16 @@ export default function AdTimelinePage() {
             <label htmlFor="revision-feedback">Requested changes</label>
             <textarea className="portal-field" id="revision-feedback" rows={5} value={feedback} onChange={(event) => setFeedback(event.target.value)} maxLength={AD_TEXT_LIMIT} required disabled={saving} />
           </div>}
-          {error && <p className={styles.error} role="alert">{error}</p>}
+          {reviewIssue && <p className={styles.error} role="alert">{reviewIssue.message}</p>}
           <div className={`${styles.actions} ${styles.dialogActions}`}>
             <button className="portal-button" type="button" onClick={() => dialog.current?.close()} disabled={saving}>Cancel</button>
-            <button className="portal-button portal-button-primary" type="submit" disabled={saving}>
-              {saving ? "Saving…" : review?.decision === "Approved" ? "Confirm approval" : "Send revision request"}
-            </button>
+            {reviewIssue?.canRefresh ? (
+              <button className="portal-button portal-button-primary" type="button" onClick={() => { dialog.current?.close(); void refresh(); }}>Refresh timeline</button>
+            ) : (
+              <button className="portal-button portal-button-primary" type="submit" disabled={saving}>
+                {saving ? "Saving…" : review?.decision === "Approved" ? "Confirm approval" : "Send revision request"}
+              </button>
+            )}
           </div>
         </form>
       </dialog>

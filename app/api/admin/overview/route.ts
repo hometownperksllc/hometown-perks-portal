@@ -1,6 +1,6 @@
 import { AD_STATUSES, adStatus, isAdStatus, type AdStatus } from "@/lib/ad-workflow";
 import { recurringEnabled } from "@/lib/billing/recurring";
-import { adminFor, database, launchReady } from "@/lib/billing/server";
+import { adminFor, database, launchReady, squareCheckoutConfiguration } from "@/lib/billing/server";
 import type { OwnerOverview } from "@/lib/owner-overview";
 
 type PageQuery<T> = (start: number, end: number) => PromiseLike<{ data: T[] | null; error: unknown }>;
@@ -19,6 +19,16 @@ async function allRows<T>(page: PageQuery<T>): Promise<T[]> {
 function exactCount(result: { count: number | null; error: unknown }): number {
   if (result.error || result.count === null) throw new Error("Owner activity totals are unavailable.");
   return result.count;
+}
+
+function availableEnrollment(config: Parameters<typeof launchReady>[0]) {
+  if (!launchReady(config)) return false;
+  try {
+    squareCheckoutConfiguration();
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export async function GET(request: Request) {
@@ -67,7 +77,7 @@ export async function GET(request: Request) {
       adCounts,
       stats: { adRequests: ads.length, pageViews: exactCount(views), linkClicks: exactCount(clicks), documents: exactCount(documents) },
       recurringEnabled: recurringEnabled(),
-      enrollmentOpen: launchReady(config.data),
+      enrollmentOpen: availableEnrollment(config.data),
     };
     return Response.json(overview, { headers });
   } catch {

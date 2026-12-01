@@ -27,7 +27,6 @@ export default function EnrollmentPage() {
   const [notice, setNotice] = useState<Notice | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
-  const [accept, setAccept] = useState(false);
 
   useEffect(() => {
     const abort = new AbortController();
@@ -118,7 +117,7 @@ export default function EnrollmentPage() {
           businessName: fields.get('businessName'),
           contactName: fields.get('contactName'),
           phone: fields.get('phone'),
-          acceptTerms: accept,
+          acceptTerms: fields.get('acceptTerms') === 'yes',
           termsVersion: offer.termsVersion,
         }),
       });
@@ -199,8 +198,8 @@ export default function EnrollmentPage() {
               </form>
             )}
 
-            {current && !current.error && (!enrollment || enrollment.status === 'awaiting_payment') && (
-              <form onSubmit={event => void checkout(event)} className="portal-panel space-y-4 p-5 sm:p-6">
+            {session && current && !current.error && (!enrollment || enrollment.status === 'awaiting_payment') && (
+              <form key={session.user.id + ':' + offer.termsVersion} onSubmit={event => void checkout(event)} className="portal-panel space-y-4 p-5 sm:p-6">
                 <h2 className="text-xl font-semibold text-white">Business details</h2>
                 <div className="grid gap-4 sm:grid-cols-2">
                   <label className="block text-sm font-medium text-slate-200">Business name<input name="businessName" required maxLength={150} className={field} autoComplete="organization" /></label>
@@ -210,10 +209,10 @@ export default function EnrollmentPage() {
                 <h3 className="text-lg font-semibold text-white">Launch terms</h3>
                 <div className="whitespace-pre-wrap rounded-lg border border-slate-700 bg-slate-950 p-4 text-sm text-slate-300">{offer.termsText}</div>
                 <label className="flex items-start gap-3 text-sm text-slate-200">
-                  <input type="checkbox" required checked={accept} onChange={event => setAccept(event.target.checked)} className="mt-0.5 accent-blue-500" />
+                  <input type="checkbox" required name="acceptTerms" value="yes" className="mt-0.5 accent-blue-500" />
                   <span>I accept these launch terms and the $149 first-month advance payment.</span>
                 </label>
-                <button disabled={busy || !accept} className="portal-button portal-button-primary">{busy ? 'Opening Square…' : 'Continue to Square · $149'}</button>
+                <button disabled={busy} className="portal-button portal-button-primary">{busy ? 'Opening Square…' : 'Continue to Square · $149'}</button>
                 <p className="text-sm text-slate-300">Square processes your payment. Check this page afterward for confirmation.</p>
               </form>
             )}

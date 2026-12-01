@@ -37,7 +37,7 @@ export async function POST(request: Request) {
     if (error.status === 429) {
       return Response.json({ error: "Too many attempts. Wait a moment before trying again." }, { status: 429 });
     }
-    if (error.status && error.status >= 500) throw error;
+    if (!error.status || error.status >= 500) throw error;
     return Response.json({ error: "Account signup could not be completed. Try signing in or resetting your password." }, { status: 400 });
   } catch {
     return Response.json({ error: "Enrollment is not available." }, { status: 503 });

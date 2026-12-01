@@ -18,6 +18,7 @@ function load(path, overrides = {}) {
 }
 
 const workflow = load("lib/ad-workflow.ts");
+const { isStoredAdFile } = load("lib/ad-storage.ts", { "server-only": {}, "./ad-workflow": workflow });
 const ids = {
   ad: "11111111-1111-4111-8111-111111111111",
   merchant: "22222222-2222-4222-8222-222222222222",
@@ -43,6 +44,17 @@ function harness() {
   let writes = 0;
 
   const db = {
+    storage: {
+      from(bucket) {
+        return {
+          async info(path) {
+            return stored.has(`${bucket}/${path}`)
+              ? { data: { size: 250, contentType: "image/png", createdAt: "2000-01-01T00:00:00.000Z" }, error: null }
+              : { data: null, error: { status: 404 } };
+          },
+        };
+      },
+    },
     from(table) {
       const filters = [];
       let pendingUpdate;
@@ -89,7 +101,7 @@ function harness() {
 
   const overrides = {
     "@/lib/ad-workflow": workflow,
-    "@/lib/ad-storage": { isStoredAdFile: async (_db, bucket, path) => stored.has(`${bucket}/${path}`) },
+    "@/lib/ad-storage": { isStoredAdFile },
     "@/lib/billing/server": {
       database: () => db,
       userFor,
@@ -106,6 +118,7 @@ function harness() {
       stored.add(`${bucket}/${path}`);
       return path;
     },
+    remove: (bucket, path) => stored.delete(`${bucket}/${path}`),
     nextUpdate: (action) => { beforeUpdate = action; },
     writeCount: () => writes,
   };
@@ -139,6 +152,10 @@ test("merchant submission, owner notes, revision, replacement approval and sched
   assert.equal(changes.status, "Changes Requested");
   assert.equal(changes.merchant_approval_status, "Changes Requested");
   assert.equal(changes.merchant_feedback, "Use a larger heading.");
+  const writesAfterFirstReview = writeCount();
+  assert.equal((await rowFrom(await review("Changes Requested", first, "Use a larger heading."))).merchant_feedback, changes.merchant_feedback);
+  assert.equal((await review("Changes Requested", first, "Use a different headline.")).status, 409);
+  assert.equal(writeCount(), writesAfterFirstReview);
   assert.equal((await review("Approved", first)).status, 409);
 
   const queue = await owner.GET(request("GET", ids.owner));
@@ -181,6 +198,51 @@ test("request ownership, missing proofs, stage restrictions and concurrent proof
   assert.equal((await review(ids.merchant)).status, 409);
   const queue = await owner.GET(request("GET", ids.owner));
   assert.equal((await queue.json()).requests[0].merchant_approval_status, null);
+});
+
+test("a missing private proof blocks a new review or scheduling, and concurrent identical reviews can be retried", async () => {
+  const { merchant, owner, add, remove, nextUpdate } = harness();
+  const details = { id: ids.ad, title: "Offer", notes: "Synthetic instructions", files: [] };
+  await rowFrom(await merchant.POST(request("POST", ids.merchant, details)), 201);
+
+  const ownerUpdate = (updates) => owner.POST(request("POST", ids.owner, { id: ids.ad, ...updates }));
+  const approve = (path) => merchant.PATCH(request("PATCH", ids.merchant, { id: ids.ad, decision: "Approved", preview_path: path }));
+  const missing = add("ad-previews", "missing.png");
+  await rowFrom(await ownerUpdate({ preview_url: missing }));
+  remove("ad-previews", missing);
+  assert.equal((await approve(missing)).status, 409);
+
+  const proof = add("ad-previews", "replacement.png");
+  await rowFrom(await ownerUpdate({ preview_url: proof }));
+  nextUpdate(([ad]) => {
+    ad.status = "Approved";
+    ad.merchant_approval_status = "Approved";
+    ad.approved_at = "2026-11-30T10:00:00.000Z";
+  });
+  const approved = await rowFrom(await approve(proof));
+  assert.equal(approved.approved_at, "2026-11-30T10:00:00.000Z");
+
+  remove("ad-previews", proof);
+  assert.equal((await ownerUpdate({ status: "Scheduled", expected_status: "Approved" })).status, 409);
+  const queue = await owner.GET(request("GET", ids.owner));
+  assert.equal((await queue.json()).requests[0].status, "Approved");
+});
+
+test("a proof newer than the recorded merchant approval cannot advance to running", async () => {
+  const { merchant, owner, add, nextUpdate } = harness();
+  const details = { id: ids.ad, title: "Offer", notes: "Synthetic instructions", files: [] };
+  await rowFrom(await merchant.POST(request("POST", ids.merchant, details)), 201);
+  const proof = add("ad-previews", "later-proof.png");
+  const ownerUpdate = (updates) => owner.POST(request("POST", ids.owner, { id: ids.ad, ...updates }));
+  await rowFrom(await ownerUpdate({ preview_url: proof }));
+
+  nextUpdate(([ad]) => {
+    ad.status = "Scheduled";
+    ad.merchant_approval_status = "Approved";
+    ad.approved_at = "1999-12-31T10:00:00.000Z";
+  });
+  assert.equal((await ownerUpdate({ admin_notes: "Legacy record" })).status, 200);
+  assert.equal((await ownerUpdate({ status: "Running", expected_status: "Scheduled" })).status, 409);
 });
 
 test("timeline progress handles revision and running stages, and uploads retain supported file limits", () => {

@@ -5,6 +5,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { AD_STATUSES, type AdStatus } from "@/lib/ad-workflow";
 import type { OwnerOverview } from "@/lib/owner-overview";
 import { getSupabase } from "@/lib/supabase";
+import { OwnerRequestError, ownerRequest } from "./owner-request";
 
 type Activation = { enrollmentId: string; adRequestId: FormDataEntryValue | null; confirmAdLive: boolean };
 type Notice = { type: "success" | "error"; message: string };
@@ -38,30 +39,6 @@ const managementLinks = [
   { href: "/admin/sandbox", label: "Square sandbox verification" },
   { href: "#screen-hosts", label: "Screen hosts" },
 ];
-
-class OwnerRequestError extends Error {
-  constructor(message: string, readonly status: number) {
-    super(message);
-  }
-}
-
-async function ownerRequest<T>(url: string, options?: { body?: unknown; signal?: AbortSignal }): Promise<T> {
-  const { data: { session } } = await getSupabase().auth.getSession();
-  if (!session) throw new OwnerRequestError("Sign in with your Hometown Perks owner account.", 401);
-  const response = await fetch(url, {
-    method: options?.body ? "POST" : "GET",
-    headers: {
-      Authorization: `Bearer ${session.access_token}`,
-      ...(options?.body ? { "Content-Type": "application/json" } : {}),
-    },
-    body: options?.body ? JSON.stringify(options.body) : undefined,
-    signal: options?.signal,
-    cache: "no-store",
-  });
-  const result = await response.json();
-  if (!response.ok) throw new OwnerRequestError(result.error ?? "Unable to complete request.", response.status);
-  return result as T;
-}
 
 function Metrics({ data }: { data: OwnerOverview }) {
   return (

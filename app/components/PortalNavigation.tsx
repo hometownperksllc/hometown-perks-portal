@@ -36,10 +36,15 @@ function WorkspaceNavigation({ pathname, owner }: { pathname: string; owner: boo
   const links = owner ? ownerLinks : merchantLinks;
 
   useEffect(() => {
+    let currentUserId: string | undefined;
     try {
       const { data: { subscription } } = getSupabase().auth.onAuthStateChange((event, session) => {
+        const nextUserId = session?.user.id;
+        const accountChanged = currentUserId && nextUserId && currentUserId !== nextUserId;
+        currentUserId = nextUserId;
         setSignedIn(Boolean(session));
         if (event === "SIGNED_OUT") window.location.replace("/login");
+        else if (accountChanged) window.location.replace("/dashboard");
       });
       return () => subscription.unsubscribe();
     } catch {

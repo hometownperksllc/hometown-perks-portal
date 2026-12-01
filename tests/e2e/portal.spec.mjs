@@ -1,5 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { devices, expect, test } from "@playwright/test";
-import { accessToken, capture, fixtures, observe, origin, password, pdf, png, recoverySession, signIn } from "./fixtures.mjs";
+import { accessToken, accountClient, capture, fixtures, observe, origin, password, pdf, png, publicClient, recoverySession, signIn } from "./fixtures.mjs";
 
 let data;
 
@@ -11,7 +12,7 @@ test.afterAll(async () => {
   await data?.clean();
 });
 
-test("sign-in, owner routing, protected pages and mobile logout", async ({ page, browser }, testInfo) => {
+test("sign-in, owner routing, protected pages and cross-tab mobile sessions", async ({ page, browser }, testInfo) => {
   const check = observe(page);
   await page.goto("/dashboard");
   await expect(page).toHaveURL(/\/login/);
@@ -23,6 +24,7 @@ test("sign-in, owner routing, protected pages and mobile logout", async ({ page,
   await signIn(page, data.owner);
   await expect(page.getByRole("heading", { name: "Owner dashboard", exact: true })).toBeVisible();
   await expect(page.getByText(data.merchant.businessName, { exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Billing availability" }).getByText("Closed", { exact: true })).toHaveCount(2);
   await capture(page, testInfo, "owner-dashboard-desktop");
   await page.setViewportSize({ width: 820, height: 1180 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
@@ -43,7 +45,12 @@ test("sign-in, owner routing, protected pages and mobile logout", async ({ page,
       headers: { Authorization: `Bearer ${token}` },
     });
     expect(unauthorized.status()).toBe(403);
-    await merchant.getByRole("button", { name: /sign out|log out/i }).click();
+    const secondTab = await mobile.newPage();
+    await signIn(secondTab, data.otherMerchant);
+    await expect(merchant.getByText(data.otherMerchant.businessName, { exact: true }).first()).toBeVisible();
+    await expect(merchant.getByText(data.merchant.businessName, { exact: true })).toHaveCount(0);
+    await secondTab.getByRole("button", { name: /sign out|log out/i }).click();
+    await expect(secondTab).toHaveURL(/\/login/);
     await expect(merchant).toHaveURL(/\/login/);
     await merchant.goto("/dashboard");
     await expect(merchant).toHaveURL(/\/login/);
@@ -93,6 +100,7 @@ test("password recovery is isolated from a regular session and saves the new pas
 test("Connect Plate setup, public page, click analytics, edits and isolated data", async ({ page, browser }, testInfo) => {
   const check = observe(page);
   await signIn(page, data.merchant);
+  await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/connect-plate");
   await page.getByLabel("Public business name").fill(data.merchant.businessName);
   await page.getByLabel(/website/i).fill("https://example.test/shop");
@@ -100,13 +108,26 @@ test("Connect Plate setup, public page, click analytics, edits and isolated data
   await page.getByLabel(/instagram/i).fill("https://example.test/instagram");
   await page.getByLabel(/review/i).fill("https://example.test/review");
   await page.getByLabel(/featured message/i).fill("Welcome from our neighborhood market.");
-  await page.locator('input[type="file"]').setInputFiles(png("market-logo.png"));
-  await page.getByRole("button", { name: /create|save|submit|publish/i }).click();
+  const logo = page.locator('input[type="file"]');
+  const publish = page.getByRole("button", { name: "Publish Connect Plate" });
+  await logo.setInputFiles({ name: "broken.png", mimeType: "image/png", buffer: Buffer.from("synthetic invalid PNG") });
+  await expect(page.getByText(/choose a valid jpg, png or webp/i)).toBeVisible();
+  await expect(publish).toBeDisabled();
+  await page.getByRole("button", { name: "Clear selected logo" }).click();
+  await logo.setInputFiles(png("market-logo.png"));
+  await expect(page.getByRole("img", { name: "Selected business logo" })).toBeVisible();
+  await publish.click();
 
   const plateQuery = () => data.db.from("connect_plate_setups")
     .select("slug,logo_url").eq("user_id", data.merchant.id).maybeSingle();
   await expect.poll(async () => Boolean((await plateQuery()).data?.slug)).toBe(true);
   const { data: plate } = await plateQuery();
+  const guestLogos = await publicClient().storage.from("business-logos").list(data.merchant.id);
+  expect(Boolean(guestLogos.error) || guestLogos.data?.length === 0).toBe(true);
+  const merchantClient = await accountClient(page);
+  const directEdit = await merchantClient.from("connect_plate_setups").update({ slug: `audit-blocked-${data.suffix}` })
+    .eq("user_id", data.merchant.id).select("slug");
+  expect(directEdit.error?.code).toBe("42501");
   const publicBrowser = await browser.newContext({ baseURL: origin });
   try {
     await publicBrowser.route("https://example.test/**", (route) => route.fulfill({ body: "Synthetic destination" }));
@@ -147,6 +168,12 @@ test("Connect Plate setup, public page, click analytics, edits and isolated data
       return (await query).count;
     }, { message: `one persisted ${type ?? "page view"} event` }).toBe(1);
   }
+  await page.getByRole("button", { name: "Refresh analytics" }).click();
+  const activity = page.getByRole("region", { name: "Recorded activity" });
+  for (const label of ["Page views", "Website clicks", "Review link clicks"]) {
+    const stat = activity.locator("dt").filter({ hasText: new RegExp(`^${label}$`) });
+    await expect(stat.locator("..").locator("dd")).toHaveText("1");
+  }
   await capture(page, testInfo, "connect-plate-analytics");
 
   await page.goto("/edit-connect-plate");
@@ -166,6 +193,13 @@ test("Connect Plate setup, public page, click analytics, edits and isolated data
   });
   expect(secondMerchant.ok()).toBe(true);
   expect(JSON.stringify(await secondMerchant.json())).not.toContain(plate.slug);
+  const otherClient = await accountClient(page);
+  const privatePlate = await otherClient.from("connect_plate_setups").select("slug")
+    .eq("user_id", data.merchant.id).maybeSingle();
+  expect(privatePlate.error?.code ?? null).toBeNull();
+  expect(privatePlate.data).toBeNull();
+  await page.goto("/analytics");
+  await expect(page.getByRole("heading", { name: "Your Connect Plate is unpublished" })).toBeVisible();
   expect(check()).toBe(0);
 });
 
@@ -181,6 +215,9 @@ test("private agreement upload, merchant download and enrollment safeguards", as
   await page.getByRole("checkbox").check();
   await page.getByRole("button", { name: /upload to merchant account/i }).click();
   await expect(page.getByRole("heading", { name: title })).toBeVisible();
+  const savedDocument = await data.db.from("merchant_documents").select("id,storage_path")
+    .eq("merchant_id", data.merchant.merchantId).eq("title", title).single();
+  expect(savedDocument.error?.code ?? null).toBeNull();
 
   await signIn(page, data.merchant);
   await page.goto("/documents");
@@ -221,5 +258,65 @@ test("private agreement upload, merchant download and enrollment safeguards", as
   await page.goto("/documents");
   await expect(page.getByText(/no documents/i)).toBeVisible();
   await expect(page.getByRole("heading", { name: title })).toHaveCount(0);
+  const token = await accessToken(page);
+  const forbiddenDocument = await page.request.get(`/api/merchant/documents?id=${savedDocument.data.id}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  expect(forbiddenDocument.status()).toBe(404);
+  expect(await forbiddenDocument.json()).toEqual({ error: "Document not found." });
+  const otherClient = await accountClient(page);
+  const file = await otherClient.storage.from("merchant-documents").createSignedUrl(savedDocument.data.storage_path, 30);
+  expect(Boolean(file.error)).toBe(true);
   expect(check()).toBe(0);
+});
+
+test("administrator tools show a private inquiry and a closed Sandbox", async ({ page }, testInfo) => {
+  const check = observe(page);
+  const id = randomUUID();
+  const business = `Synthetic inquiry ${data.suffix}`;
+  try {
+    const intake = await page.request.post("/api/inquiries", {
+      headers: { Origin: origin },
+      data: {
+        requestId: id, business, contact: "Portal Audit", email: `portal-inquiry-${data.suffix}@example.test`,
+        phone: "", area: "Synthetic service area", message: "Synthetic inquiry for verification.",
+        plate: true, consent: true, website: "",
+      },
+    });
+    expect(intake.status()).toBe(200);
+    expect(await intake.json()).toEqual({ saved: true });
+
+    await signIn(page, data.owner);
+    await page.goto("/admin/inquiries");
+    await expect(page.getByRole("heading", { name: /advertiser inquiries/i })).toBeVisible();
+    await expect(page.getByText(business, { exact: true }).first()).toBeVisible();
+    await page.setViewportSize({ width: 390, height: 844 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await capture(page, testInfo, "owner-inquiries-mobile");
+
+    await page.goto("/admin/sandbox");
+    await expect(page.getByRole("heading", { name: /square sandbox/i })).toBeVisible();
+    const ownerToken = await accessToken(page);
+    const sandbox = await page.request.get("/api/admin/sandbox-test", {
+      headers: { Authorization: `Bearer ${ownerToken}` },
+    });
+    expect(sandbox.ok()).toBe(true);
+    expect((await sandbox.json()).configured).toBe(false);
+    await expect(page.getByRole("button", { name: /run .*test/i })).toBeDisabled();
+    expect(check()).toBe(0);
+
+    await page.goto("/admin/billing-setup");
+    await expect(page.getByRole("heading", { name: /billing (setup|configuration)/i })).toBeVisible();
+    await expect(page.getByText("Production Square billing is unavailable in this environment.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Prepare billing configuration" })).toBeDisabled();
+    await signIn(page, data.otherMerchant);
+    const merchantToken = await accessToken(page);
+    for (const route of ["/api/admin/inquiries", "/api/admin/sandbox-test", "/api/admin/billing-setup"]) {
+      const denied = await page.request.get(route, { headers: { Authorization: `Bearer ${merchantToken}` } });
+      expect(denied.status(), route).toBe(403);
+    }
+  } finally {
+    const removed = await data.db.from("advertiser_inquiries").delete().eq("id", id);
+    expect(removed.error?.code ?? null).toBeNull();
+  }
 });

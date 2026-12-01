@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { capture, fixtures, observe, origin, pdf, png, signIn } from "./fixtures.mjs";
+import { accountClient, capture, fixtures, observe, origin, pdf, png, publicClient, signIn } from "./fixtures.mjs";
 
 function requestAt(queue, title) {
   return queue.getByRole("article").filter({
@@ -9,6 +9,22 @@ function requestAt(queue, title) {
 
 function currentStage(timeline, title) {
   return timeline.getByRole("list", { name: `${title} progress` }).locator('[aria-current="step"]');
+}
+
+async function largeImage(page) {
+  const encoded = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 2000;
+    canvas.height = 1200;
+    const context = canvas.getContext("2d");
+    context.fillStyle = "#15335e";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.fillStyle = "#ffffff";
+    context.font = "96px sans-serif";
+    context.fillText("Synthetic storefront", 100, 220);
+    return canvas.toDataURL("image/png").split(",")[1];
+  });
+  return { name: "storefront.png", mimeType: "image/png", buffer: Buffer.from(encoded, "base64") };
 }
 
 function optionContrast(option) {
@@ -51,9 +67,14 @@ test("owner and merchant take an advertisement from request through revision and
   const instructions = "Feature the weekend offer and include the attached storefront image.";
   const note = "Your proof is ready to review. Send any requested edits here.";
   const feedback = "Please enlarge the promotion text and change the offer to Saturday only.";
+  let savedRequest;
+  let firstProof;
 
   try {
     await Promise.all([signIn(queue, owner), signIn(timeline, merchant), signIn(otherPage, otherMerchant)]);
+    const [ownerClient, merchantClient, otherClient] = await Promise.all(
+      [queue, timeline, otherPage].map(accountClient),
+    );
 
     await test.step("Merchant submits an image and PDF after invalid file feedback", async () => {
       await timeline.goto("/ad-request");
@@ -64,17 +85,51 @@ test("owner and merchant take an advertisement from request through revision and
       const field = timeline.getByLabel("Upload images or PDFs");
       await field.setInputFiles({ name: "invalid.txt", mimeType: "text/plain", buffer: Buffer.from("Synthetic invalid file.") });
       await expect(timeline.getByRole("main").getByRole("alert")).toContainText(/JPG|PNG|PDF/);
-      await field.setInputFiles([png("storefront.png"), pdf("offer-details.pdf")]);
+      await field.setInputFiles([await largeImage(timeline), pdf("offer-details.pdf")]);
       await timeline.getByRole("button", { name: "Submit advertisement request" }).click();
       await expect(timeline.getByText(/advertisement request (was )?submitted|request sent/i)).toBeVisible();
       await timeline.goto("/ad-timeline");
       await expect(currentStage(timeline, title)).toContainText("Request Submitted");
 
       const { data, error } = await db.from("ad_requests")
-        .select("status,uploaded_files").eq("user_id", merchant.id).eq("promotion_title", title).single();
+        .select("id,status,uploaded_files").eq("user_id", merchant.id).eq("promotion_title", title).single();
       expect(error?.code ?? null).toBeNull();
       expect(data.status).toBe("Request Submitted");
       expect(data.uploaded_files.map((path) => path.substring(path.lastIndexOf(".") + 1)).sort()).toEqual(["pdf", "png"]);
+      savedRequest = data;
+    });
+
+    await test.step("Row and storage policies isolate the request and protect its submitted attachments", async () => {
+      const [ownerRow, merchantRow, otherRow, otherBusiness] = await Promise.all([
+        ownerClient.from("ad_requests").select("id").eq("id", savedRequest.id).maybeSingle(),
+        merchantClient.from("ad_requests").select("id").eq("id", savedRequest.id).maybeSingle(),
+        otherClient.from("ad_requests").select("id").eq("id", savedRequest.id).maybeSingle(),
+        otherClient.from("merchants").select("id").eq("id", merchant.merchantId).maybeSingle(),
+      ]);
+      for (const row of [ownerRow, merchantRow, otherRow, otherBusiness]) expect(row.error?.code ?? null).toBeNull();
+      expect(ownerRow.data?.id).toBe(savedRequest.id);
+      expect(merchantRow.data?.id).toBe(savedRequest.id);
+      expect(otherRow.data).toBeNull();
+      expect(otherBusiness.data).toBeNull();
+
+      const attachments = merchantClient.storage.from("ad-request-files");
+      const submittedPath = savedRequest.uploaded_files[0];
+      const [ownLink, otherLink, guestLink] = await Promise.all([
+        attachments.createSignedUrl(submittedPath, 30),
+        otherClient.storage.from("ad-request-files").createSignedUrl(submittedPath, 30),
+        publicClient().storage.from("ad-request-files").createSignedUrl(submittedPath, 30),
+      ]);
+      expect(Boolean(ownLink.data?.signedUrl)).toBe(true);
+      expect(Boolean(otherLink.error)).toBe(true);
+      expect(Boolean(guestLink.error)).toBe(true);
+      await attachments.remove([submittedPath]);
+      expect(Boolean((await attachments.createSignedUrl(submittedPath, 30)).data?.signedUrl)).toBe(true);
+
+      const stagedPath = `${merchant.id}/audit-staged-${suffix}.png`;
+      const upload = await attachments.upload(stagedPath, png().buffer, { contentType: "image/png" });
+      expect(Boolean(upload.error)).toBe(false);
+      expect(Boolean((await attachments.remove([stagedPath])).error)).toBe(false);
+      expect(Boolean((await attachments.createSignedUrl(stagedPath, 30)).error)).toBe(true);
     });
 
     await test.step("Owner finds the request, checks file access, saves a note and sends a proof", async () => {
@@ -86,7 +141,16 @@ test("owner and merchant take an advertisement from request through revision and
       await expect(request.getByText(instructions, { exact: true })).toBeVisible();
       const image = request.getByRole("link", { name: "View storefront.png (opens in a new tab)" }).locator("img");
       await expect.poll(() => image.evaluate((element) => element.complete && element.naturalWidth > 0)).toBe(true);
+      expect(await image.evaluate((element) => element.naturalWidth)).toBe(2000);
       expect((await image.boundingBox()).height).toBeLessThanOrEqual(112);
+      const openImage = queue.context().waitForEvent("page");
+      await request.getByRole("link", { name: "View storefront.png (opens in a new tab)" }).click();
+      const fullImage = await openImage;
+      try {
+        await expect.poll(() => fullImage.locator("img").first().evaluate((element) => element.naturalWidth)).toBe(2000);
+      } finally {
+        await fullImage.close();
+      }
       await expect(request.getByText("PDF", { exact: true })).toBeVisible();
       const downloadPromise = queue.waitForEvent("download");
       await request.getByRole("link", { name: "Download offer-details.pdf" }).click();
@@ -109,6 +173,11 @@ test("owner and merchant take an advertisement from request through revision and
       await request.getByRole("button", { name: "Send proof for review" }).click();
       await expect(request.getByRole("link", { name: "View first-proof.png (opens in a new tab)" })).toBeVisible();
       await expect(queue.getByText("Proof sent to the merchant for review.", { exact: false })).toBeVisible();
+      const current = await db.from("ad_requests").select("preview_url").eq("id", savedRequest.id).single();
+      expect(current.error?.code ?? null).toBeNull();
+      firstProof = current.data.preview_url;
+      expect(Boolean((await merchantClient.storage.from("ad-previews").createSignedUrl(firstProof, 30)).data?.signedUrl)).toBe(true);
+      expect(Boolean((await otherClient.storage.from("ad-previews").createSignedUrl(firstProof, 30)).error)).toBe(true);
       await capture(queue, testInfo, "owner-advertisement-queue");
     });
 
@@ -121,6 +190,7 @@ test("owner and merchant take an advertisement from request through revision and
       const dialog = timeline.getByRole("dialog", { name: "Request design changes" });
       await expect(dialog).toBeVisible();
       await dialog.getByRole("textbox", { name: "Requested changes" }).fill(feedback);
+      await capture(timeline, testInfo, "merchant-revision-dialog");
       await dialog.getByRole("button", { name: "Send revision request" }).click();
       await expect(dialog).toBeHidden();
       await expect(timeline.getByText("Your revision request was sent to Hometown Perks.")).toBeVisible();
@@ -143,11 +213,15 @@ test("owner and merchant take an advertisement from request through revision and
       await expect(queue.getByRole("button", { name: /Changes Requested/, pressed: true })).toBeVisible();
       await requestAt(queue, title).getByRole("button", { name: new RegExp(title) }).click();
       await expect(requestAt(queue, title).getByText(feedback, { exact: true })).toBeVisible();
+      await expect(requestAt(queue, title).getByLabel("Advertisement status")).toHaveValue("Changes Requested");
+      await capture(queue, testInfo, "owner-revision-queue");
       await queue.getByRole("button", { name: "Clear status filter" }).click();
       await expect(queue).not.toHaveURL(/status=/);
       await requestAt(queue, title).getByLabel("Send a replacement proof").setInputFiles(png("revised-proof.png"));
       await requestAt(queue, title).getByRole("button", { name: "Send proof for review" }).click();
       await expect(requestAt(queue, title).getByRole("link", { name: "View revised-proof.png (opens in a new tab)" })).toBeVisible();
+      const oldProof = await merchantClient.storage.from("ad-previews").createSignedUrl(firstProof, 30);
+      expect(Boolean(oldProof.error)).toBe(true);
     });
 
     await test.step("Merchant approves the new proof and owner advances it through scheduling and running", async () => {

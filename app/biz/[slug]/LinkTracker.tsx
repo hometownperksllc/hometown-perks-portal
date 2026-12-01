@@ -21,9 +21,18 @@ export function PageViewTracker({ slug }: { slug: string }) {
       recorded.current = slug;
       recordEvent(slug, 'page_view');
     }
+    function onPageShow(event: PageTransitionEvent) {
+      if (!event.persisted) return;
+      recorded.current = null;
+      recordVisiblePage();
+    }
     recordVisiblePage();
     document.addEventListener('visibilitychange', recordVisiblePage);
-    return () => document.removeEventListener('visibilitychange', recordVisiblePage);
+    window.addEventListener('pageshow', onPageShow);
+    return () => {
+      document.removeEventListener('visibilitychange', recordVisiblePage);
+      window.removeEventListener('pageshow', onPageShow);
+    };
   }, [slug]);
 
   return null;

@@ -6,6 +6,38 @@ test('setup denies non-owners before reading a body or contacting Square',async(
  const api=load('app/api/admin/billing-setup/route.ts',{'@/lib/billing/server':{adminFor:async()=>null,square(){throw Error('Must not call');}},'@/lib/billing/setup':setup});
  assert.equal((await api.POST(new Request('https://example.com',{method:'POST',body:'invalid'}))).status,403);
 });
+test('production setup rejects missing and sandbox configuration before constructing a provider client', async () => {
+  let calls = 0;
+  const api = load('app/api/admin/billing-setup/route.ts', {
+    '@/lib/billing/server': { adminFor: async () => ({ id: 'fixture-owner' }), square() { calls++; } },
+    '@/lib/billing/setup': { billingSetup: async () => ({}) },
+  });
+  const keys = ['SQUARE_ENVIRONMENT', 'SQUARE_ACCESS_TOKEN', 'SQUARE_SANDBOX_ACCESS_TOKEN'];
+  const saved = keys.map(key => process.env[key]);
+  try {
+    for (const [mode, token, sandbox] of [
+      ['sandbox', 'fixture-token', 'fixture-sandbox-token'],
+      ['production', undefined, 'fixture-sandbox-token'],
+      ['production', 'fixture-shared-token', 'fixture-shared-token'],
+      ['production', 'sandbox-fixture-token', undefined],
+    ]) {
+      [mode, token, sandbox].forEach((value, index) => {
+        if (value === undefined) delete process.env[keys[index]];
+        else process.env[keys[index]] = value;
+      });
+      const request = new Request('https://portal.example/api/admin/billing-setup', {
+        method: 'POST', body: JSON.stringify({ action: 'prepare' }),
+      });
+      assert.equal((await api.POST(request)).status, 503);
+    }
+    assert.equal(calls, 0);
+  } finally {
+    saved.forEach((value, index) => {
+      if (value === undefined) delete process.env[keys[index]];
+      else process.env[keys[index]] = value;
+    });
+  }
+});
 test('preparation preserves webhook destination and extra events, creates only a fixed-price catalog plan and exposes no signing key',async()=>{
  process.env.SQUARE_ENVIRONMENT='production';process.env.SQUARE_WEBHOOK_NOTIFICATION_URL='https://portal.hometownperksusa.com/api/square/webhook';delete process.env.SQUARE_MONTHLY_PLAN_VARIATION_ID;
  const existing={id:'existing',enabled:true,notificationUrl:process.env.SQUARE_WEBHOOK_NOTIFICATION_URL,eventTypes:['other.event'],signatureKey:'private-signature'};let update,plan;

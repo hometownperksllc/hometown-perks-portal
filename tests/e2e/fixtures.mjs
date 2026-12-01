@@ -127,6 +127,19 @@ export async function accessToken(page) {
   });
 }
 
+export function publicClient() {
+  return createClient(projectOrigin, publishableKey, options);
+}
+
+export async function accountClient(page) {
+  const token = await accessToken(page);
+  if (!token) throw new Error("The browser has no authenticated session.");
+  return createClient(projectOrigin, publishableKey, {
+    ...options,
+    global: { headers: { Authorization: `Bearer ${token}` } },
+  });
+}
+
 export const png = (name = "creative.png") => ({
   name, mimeType: "image/png",
   buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAEAAAAAoCAIAAADBrGu+AAAAS0lEQVR4nO3PQQ3AIADAQMAKjnCG44ngcVnSU9DOfe74s6UDXjWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgfbDrAVafl/h5AAAAAElFTkSuQmCC", "base64"),

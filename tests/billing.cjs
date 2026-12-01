@@ -8,13 +8,59 @@ function load(path,overrides={}){const m=new Module(path,module);m.paths=module.
 const {verifySignature}=load('lib/billing/signature.ts');
 const publicConfig = load('lib/supabase-config.ts');
 const accountInput = load('lib/account-input.ts');
-const {launchReady}=load('lib/billing/server.ts', {'server-only': {}, '../supabase-config': publicConfig});
+const recurring = load('lib/billing/recurring.ts');
+const server = load('lib/billing/server.ts', { 'server-only': {}, '../supabase-config': publicConfig, './recurring': recurring });
+const {launchReady} = server;
 const body='{"type":"payment.updated","data":{"id":"example"}}', key='test-key',url='https://portal.example/api/square/webhook';
 const signature=crypto.createHmac('sha256',key).update(url+body).digest('base64');
 test('webhook rejects changed body, URL, key, missing signature and malformed lengths',()=>{assert.equal(verifySignature(body,signature,key,url),true);assert.equal(verifySignature(body+' ',signature,key,url),false);assert.equal(verifySignature(body,signature,key,url+'/'),false);assert.equal(verifySignature(body,signature,key+'x',url),false);assert.equal(verifySignature(body,null,key,url),false);assert.equal(verifySignature(body,'x',key,url),false);});
 test('launch requires both switches and complete future-dated terms with confirmed hosts',()=>{const offer={enabled:true,terms_version:'v1',terms_text:'Approved terms',launch_deadline:'2099-01-01',confirmed_locations:['Contracted host']};const previous=process.env.PAID_ENROLLMENT_ENABLED;try{delete process.env.PAID_ENROLLMENT_ENABLED;assert.equal(launchReady(offer),false);process.env.PAID_ENROLLMENT_ENABLED='true';assert.equal(launchReady(offer),true);assert.equal(launchReady({...offer,enabled:false}),false);assert.equal(launchReady({...offer,confirmed_locations:[]}),false);assert.equal(launchReady({...offer,terms_text:''}),false);assert.equal(launchReady({...offer,launch_deadline:'2000-01-01'}),false);}finally{if(previous===undefined)delete process.env.PAID_ENROLLMENT_ENABLED;else process.env.PAID_ENROLLMENT_ENABLED=previous;}});
 
-const server=load('lib/billing/server.ts', {'server-only': {}, '../supabase-config': publicConfig});
+test('enrollment remains open through the New York deadline with complete approved terms', t => {
+  const previous = process.env.PAID_ENROLLMENT_ENABLED;
+  process.env.PAID_ENROLLMENT_ENABLED = 'true';
+  t.after(() => {
+    if (previous === undefined) delete process.env.PAID_ENROLLMENT_ENABLED;
+    else process.env.PAID_ENROLLMENT_ENABLED = previous;
+  });
+  const offer = {
+    enabled: true, terms_version: 'v1', terms_text: 'Approved terms',
+    launch_deadline: '2027-01-01', confirmed_locations: ['Contracted host'],
+  };
+  const beforeMidnight = new Date('2027-01-02T04:59:59Z');
+  assert.equal(launchReady(offer, beforeMidnight), true);
+  assert.equal(launchReady(offer, new Date('2027-01-02T05:00:00Z')), false);
+  assert.equal(launchReady({ ...offer, terms_text: '   ' }, beforeMidnight), false);
+  assert.equal(launchReady({ ...offer, confirmed_locations: [null] }, beforeMidnight), false);
+});
+
+test('checkout requires a usable webhook callback before considering the integration configured', t => {
+  const values = {
+    SQUARE_ENVIRONMENT: 'sandbox',
+    SQUARE_LOCATION_ID: 'fixture-location',
+    SQUARE_ACCESS_TOKEN: 'fixture-token',
+    SQUARE_WEBHOOK_SIGNATURE_KEY: 'fixture-signature',
+    SQUARE_WEBHOOK_NOTIFICATION_URL: 'https://portal.example.test/api/square/webhook',
+    PORTAL_ORIGIN: 'https://portal.example.test',
+  };
+  const previous = Object.fromEntries(Object.keys(values).map(name => [name, process.env[name]]));
+  Object.assign(process.env, values);
+  t.after(() => {
+    for (const [name, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+  assert.deepEqual(server.squareCheckoutConfiguration(), {
+    environment: 'sandbox', locationId: 'fixture-location',
+    redirectUrl: 'https://portal.example.test/enroll?checkout=returned',
+  });
+  delete process.env.SQUARE_WEBHOOK_NOTIFICATION_URL;
+  assert.throws(server.squareCheckoutConfiguration, /not configured/);
+  process.env.SQUARE_WEBHOOK_NOTIFICATION_URL = 'http://portal.example.test/api/square/webhook';
+  assert.throws(server.squareCheckoutConfiguration, /callback is not configured/);
+});
+
 test('webhook failure logs only stage and status, and keeps payment lookup failures retryable',async()=>{
  const previousKey=process.env.SQUARE_WEBHOOK_SIGNATURE_KEY,previousUrl=process.env.SQUARE_WEBHOOK_NOTIFICATION_URL;
  const originalError=console.error,logs=[];

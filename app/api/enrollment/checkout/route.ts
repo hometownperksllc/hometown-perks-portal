@@ -1,4 +1,4 @@
-import { billingOrigin, database, launchReady, settings, square, squareEnvironment, userFor } from '@/lib/billing/server';
+import { database, launchReady, settings, square, squareCheckoutConfiguration, userFor } from '@/lib/billing/server';
 
 const noStore = { 'Cache-Control': 'private, no-store' };
 const termsError = 'Complete your business details and accept the current launch terms.';
@@ -28,18 +28,14 @@ export async function POST(request: Request) {
       return Response.json({ error: termsError }, { status: 400 });
     }
 
+    const { environment, locationId, redirectUrl } = squareCheckoutConfiguration();
     const db = database();
-    const environment = squareEnvironment();
     const readEnrollment = () => db.from('paid_enrollments').select('*').eq('user_id', user.id).maybeSingle();
     const existing = await readEnrollment();
     if (existing.error) throw existing.error;
 
     let enrollment = existing.data;
     if (!enrollment) {
-      // Check the configuration before creating a merchant or recording consent.
-      square();
-      billingOrigin();
-
       const merchantWrite = await db.from('merchants').upsert({
         user_id: user.id,
         email: user.email,
@@ -88,9 +84,9 @@ export async function POST(request: Request) {
       quickPay: {
         name: 'Hometown Perks - First Month Advertising Reservation',
         priceMoney: { amount: BigInt(enrollment.amount_cents), currency: 'USD' },
-        locationId: process.env.SQUARE_LOCATION_ID!,
+        locationId,
       },
-      checkoutOptions: { redirectUrl: billingOrigin() + '/enroll?checkout=returned', allowTipping: false },
+      checkoutOptions: { redirectUrl, allowTipping: false },
       prePopulatedData: { buyerEmail: user.email },
       paymentNote: 'First month credit; service begins at launch. ' + enrollment.id,
     });

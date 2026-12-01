@@ -73,6 +73,11 @@ export async function POST(request: Request) {
       if (!canSetOwnerAdStatus(ad, body.status)) {
         return fail("The request needs a current proof or a merchant decision before it can move to that stage.", 409);
       }
+      const requiresApproval = body.status === "Scheduled" || body.status === "Running";
+      if ((requiresApproval || body.status === "Ready for Review") &&
+        !(await isStoredAdFile(db, "ad-previews", ad.preview_url, requiresApproval ? (ad.approved_at ?? null) : undefined))) {
+        return fail("The current proof or its required approval could not be verified. Send a replacement proof before advancing the request.", 409);
+      }
       updates.status = body.status;
     }
 

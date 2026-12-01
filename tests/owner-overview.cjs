@@ -83,3 +83,19 @@ test('owner overview reports failed analytics queries without substituting an ac
   assert.equal(result.status, 503);
   assert.deepEqual(await result.json(), { error: 'Unable to load merchant management.' });
 });
+
+test('owner overview shows enrollment closed when the offer is approved but Square checkout setup is incomplete', async () => {
+  const database = fakeDatabase();
+  let configured = false;
+  const { GET } = ownerRoute({
+    adminFor: async () => ({ id: 'owner' }),
+    database: () => database,
+    launchReady: () => true,
+    squareCheckoutConfiguration() {
+      if (!configured) throw new Error('Checkout setup is incomplete');
+    },
+  });
+  assert.equal((await (await GET(request)).json()).enrollmentOpen, false);
+  configured = true;
+  assert.equal((await (await GET(request)).json()).enrollmentOpen, true);
+});

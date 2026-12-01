@@ -11,7 +11,7 @@ test('only one unlimited fixed $149 USD monthly phase is accepted',()=>{
 test('disabled recurring enrollment rejects saving cards and activation without accessing credentials',async()=>{
  const before=process.env.RECURRING_BILLING_ENABLED;delete process.env.RECURRING_BILLING_ENABLED;
  try{for(const path of ['app/api/billing/card/route.ts','app/api/admin/activate/route.ts']){
-  const {POST}=load(path,{'@/lib/billing/server':{},'@/lib/billing/recurring':recurring,'@/lib/billing/cancellation':{}});
+  const {POST}=load(path,{'@/lib/billing/server':{},'@/lib/billing/recurring':recurring,'@/lib/billing/cancellation':{},'@/lib/ad-storage':{}});
   assert.equal((await POST(new Request('https://portal.example/api',{method:'POST',body:'invalid'}))).status,403);
  }}finally{if(before!==undefined)process.env.RECURRING_BILLING_ENABLED=before;}
 });

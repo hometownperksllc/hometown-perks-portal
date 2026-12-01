@@ -19,6 +19,7 @@ export const connectPlateInputs = {
 
 export const businessLogoBucket = 'business-logos';
 export const businessLogoMaxSize = 5 * 1024 * 1024;
+export const connectPlateLinkMaxLength = 1000;
 const businessLogoExtensions: Readonly<Record<string, string>> = {
   'image/jpeg': 'jpg',
   'image/png': 'png',
@@ -29,14 +30,14 @@ export type ConnectPlateLinkFields = Partial<Record<ConnectPlateWebField | 'phon
 
 export function normalizeWebLink(value: string | null | undefined) {
   const link = value?.trim();
-  if (!link || link.length > 1000 || /[\s\\]/.test(link) || link.startsWith('/')) return null;
+  if (!link || link.length > connectPlateLinkMaxLength || /[\s\\]/.test(link) || link.startsWith('/')) return null;
   // Keep compatibility with existing merchants who entered bare domain names.
   const absolute = /^https?:\/\//i.test(link);
   const bareHostWithPort = /^[a-z0-9.-]+\.[a-z0-9.-]+:\d+(?:[/?#]|$)/i.test(link);
   if (!absolute && !bareHostWithPort && /^[a-z][a-z0-9+.-]*:/i.test(link)) return null;
   try {
     const url = new URL(absolute ? link : `https://${link}`);
-    if (!['https:', 'http:'].includes(url.protocol) || !url.hostname || url.username || url.password) return null;
+    if (!['https:', 'http:'].includes(url.protocol) || !url.hostname || url.username || url.password || url.href.length > connectPlateLinkMaxLength) return null;
     return url.href;
   } catch {
     return null;
@@ -69,7 +70,7 @@ export function connectPlateSlug(name: string) {
 export function connectPlateName(value: unknown) {
   if (typeof value !== 'string') return null;
   const name = value.trim();
-  return name && name.length <= 120 ? name : null;
+  return name && name.length <= 120 && !name.includes('\0') ? name : null;
 }
 
 export function parseConnectPlateFields(data: Record<string, unknown>):
@@ -79,14 +80,14 @@ export function parseConnectPlateFields(data: Record<string, unknown>):
     const value = data[field];
     if (typeof value !== 'string') return { error: `Enter a valid ${connectPlateInputs[field].toLowerCase()}.` };
     const link = normalizeWebLink(value);
-    if (value.trim() && !link) return { error: `Enter a valid ${connectPlateInputs[field].toLowerCase()} using http or https.` };
+    if (value.trim() && !link) return { error: `Enter a valid ${connectPlateInputs[field].toLowerCase()} using http or https and no more than 1,000 characters.` };
     fields[field] = link ?? '';
   }
   if (typeof data.phone !== 'string' || data.phone.length > 50 || (data.phone.trim() && !phoneLink(data.phone))) {
     return { error: 'Enter a valid business phone number.' };
   }
-  if (typeof data.featured_message !== 'string' || data.featured_message.length > 1000) {
-    return { error: 'Keep the featured message to 1,000 characters or fewer.' };
+  if (typeof data.featured_message !== 'string' || data.featured_message.length > 1000 || data.featured_message.includes('\0')) {
+    return { error: 'Enter a featured message of up to 1,000 characters.' };
   }
   fields.phone = data.phone.trim();
   fields.featured_message = data.featured_message.trim();
@@ -99,11 +100,17 @@ function hasBytes(bytes: Uint8Array, start: number, expected: number[]) {
 
 export async function validatedLogoExtension(file: Blob) {
   const extension = businessLogoExtensions[file.type];
-  if (!extension || file.size === 0 || file.size > businessLogoMaxSize) return null;
-  const bytes = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+  if (!extension || file.size < 24 || file.size > businessLogoMaxSize) return null;
+  const header = await file.slice(0, 24).arrayBuffer();
+  const bytes = new Uint8Array(header);
+  const fields = new DataView(header);
   if (extension === 'jpg' && hasBytes(bytes, 0, [255, 216, 255])) return extension;
-  if (extension === 'png' && hasBytes(bytes, 0, [137, 80, 78, 71, 13, 10, 26, 10])) return extension;
-  if (extension === 'webp' && hasBytes(bytes, 0, [82, 73, 70, 70]) && hasBytes(bytes, 8, [87, 69, 66, 80])) return extension;
+  if (extension === 'png' && file.size > 45 && hasBytes(bytes, 0, [137, 80, 78, 71, 13, 10, 26, 10])
+    && hasBytes(bytes, 8, [0, 0, 0, 13, 73, 72, 68, 82]) && fields.getUint32(16) > 0 && fields.getUint32(20) > 0) return extension;
+  if (extension === 'webp' && hasBytes(bytes, 0, [82, 73, 70, 70]) && hasBytes(bytes, 8, [87, 69, 66, 80, 86, 80, 56])
+    && [32, 76, 88].includes(bytes[15]) && fields.getUint32(16, true) > 0
+    && fields.getUint32(4, true) >= 12 + fields.getUint32(16, true)
+    && fields.getUint32(4, true) + 8 <= file.size) return extension;
   return null;
 }
 

@@ -1,11 +1,12 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { QRCodeCanvas } from 'qrcode.react';
 import {
   businessLogoBucket,
   connectPlateInputs,
+  connectPlateLinkMaxLength,
   connectPlateName,
   connectPlateWebFields,
   parseConnectPlateFields,
@@ -17,6 +18,7 @@ import { getSupabase } from '@/lib/supabase';
 
 type Form = ConnectPlateFields & { business_display_name: string };
 type Plate = { id: string; slug: string; logo_url: string | null } & { [K in keyof Form]: Form[K] | null };
+type LogoSelection = { status: 'checking' | 'invalid' } | { status: 'ready'; file: File; extension: string; previewUrl: string };
 const emptyForm: Form = {
   business_display_name: '', website: '', facebook: '', instagram: '', google_review_link: '', phone: '', featured_message: '',
 };
@@ -42,9 +44,16 @@ export default function ConnectPlateEditor({ editing = false }: { editing?: bool
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
   const [copyStatus, setCopyStatus] = useState('');
+  const [logoSelection, setLogoSelection] = useState<LogoSelection | null>(null);
   const logoInput = useRef<HTMLInputElement>(null);
+  const publicAddress = useRef<HTMLInputElement>(null);
   const uploadedLogo = useRef<{ file: File; path: string } | null>(null);
   const busy = useRef(false);
+  const previewUrl = logoSelection?.status === 'ready' ? logoSelection.previewUrl : null;
+
+  useEffect(() => {
+    return () => { if (previewUrl) URL.revokeObjectURL(previewUrl); };
+  }, [previewUrl]);
 
   useEffect(() => {
     let active = true;
@@ -77,9 +86,37 @@ export default function ConnectPlateEditor({ editing = false }: { editing?: bool
     return () => { active = false; abort.abort(); };
   }, [attempt]);
 
+  function clearLogoSelection() {
+    if (logoInput.current) logoInput.current.value = '';
+    uploadedLogo.current = null;
+    setLogoSelection(null);
+  }
+
+  async function selectLogo(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.currentTarget.files?.[0];
+    if (!file) { clearLogoSelection(); return; }
+    setLogoSelection({ status: 'checking' });
+    let url: string | undefined;
+    try {
+      const extension = await validatedLogoExtension(file);
+      if (!extension) throw new Error('Invalid logo file');
+      url = URL.createObjectURL(file);
+      const image = new Image();
+      image.src = url;
+      await image.decode();
+      if (logoInput.current?.files?.[0] === file) {
+        setLogoSelection({ status: 'ready', file, extension, previewUrl: url });
+        return;
+      }
+    } catch {
+      if (logoInput.current?.files?.[0] === file) setLogoSelection({ status: 'invalid' });
+    }
+    if (url) URL.revokeObjectURL(url);
+  }
+
   async function handleSave(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy.current) return;
+    if (busy.current || (logoSelection && logoSelection.status !== 'ready')) return;
     setNotice(null);
     const businessName = connectPlateName(form.business_display_name);
     const parsed = parseConnectPlateFields(form);
@@ -91,11 +128,9 @@ export default function ConnectPlateEditor({ editing = false }: { editing?: bool
       const client = getSupabase();
       const { data: { session } } = await client.auth.getSession();
       if (!session) { setLoadState('sign-in'); return; }
-      const file = logoInput.current?.files?.[0];
       let logoPath: string | undefined;
-      if (file) {
-        const extension = await validatedLogoExtension(file);
-        if (!extension) throw new Error('Choose a valid JPG, PNG or WebP image up to 5 MB.');
+      if (logoSelection?.status === 'ready') {
+        const { file, extension } = logoSelection;
         if (uploadedLogo.current?.file === file) {
           logoPath = uploadedLogo.current.path;
         } else {
@@ -119,8 +154,7 @@ export default function ConnectPlateEditor({ editing = false }: { editing?: bool
       setNotice({ text: plate ? 'Connect Plate changes saved.' : 'Your Connect Plate is ready to share.' });
       setPlate(result.plate);
       setForm(formFromPlate(result.plate));
-      if (logoInput.current) logoInput.current.value = '';
-      uploadedLogo.current = null;
+      clearLogoSelection();
     } catch (error) {
       setNotice({ text: error instanceof Error ? error.message : 'Your Connect Plate could not be saved. Try again.', error: true });
     } finally {
@@ -139,6 +173,7 @@ export default function ConnectPlateEditor({ editing = false }: { editing?: bool
       await navigator.clipboard.writeText(liveUrl);
       setCopyStatus('Public page link copied.');
     } catch {
+      publicAddress.current?.focus();
       setCopyStatus('Select the public address to copy it.');
     }
   }
@@ -173,7 +208,7 @@ export default function ConnectPlateEditor({ editing = false }: { editing?: bool
               </label>
               <div className="grid gap-5 sm:grid-cols-2">
                 {connectPlateWebFields.map(field => <label key={field} className="grid min-w-0 gap-2 text-sm font-semibold">{connectPlateInputs[field]}
-                  <input inputMode="url" autoCapitalize="none" spellCheck={false} maxLength={1000} placeholder="https://"
+                  <input inputMode="url" autoCapitalize="none" spellCheck={false} maxLength={connectPlateLinkMaxLength} placeholder="https://"
                     className="portal-field" value={form[field]} onChange={event => setForm({ ...form, [field]: event.target.value })} />
                 </label>)}
               </div>
@@ -186,22 +221,26 @@ export default function ConnectPlateEditor({ editing = false }: { editing?: bool
                   onChange={event => setForm({ ...form, featured_message: event.target.value })} />
               </label>
               <div className="flex flex-wrap items-start gap-4">
-                {logo && (
+                {(previewUrl || logo) && (
                   // Published logos can be stored on Supabase or a legacy image host.
                   // eslint-disable-next-line @next/next/no-img-element
-                  <img src={logo} alt="Current business logo" width={64} height={64} referrerPolicy="no-referrer"
+                  <img src={previewUrl || logo || undefined} alt={previewUrl ? 'Selected business logo' : 'Current business logo'} width={64} height={64} referrerPolicy="no-referrer"
                     className="size-16 rounded-xl bg-white object-contain p-1.5" />
                 )}
                 <div className="min-w-0 flex-1">
                   <label htmlFor="connect-plate-logo" className="mb-2 block text-sm font-semibold">{logo ? 'Replace business logo' : 'Business logo'}</label>
                   <input ref={logoInput} id="connect-plate-logo" type="file" accept="image/jpeg,image/png,image/webp"
-                    aria-describedby="connect-plate-logo-help"
+                    onChange={event => void selectLogo(event)} aria-invalid={logoSelection?.status === 'invalid'}
+                    aria-describedby={logoSelection?.status === 'invalid' ? 'connect-plate-logo-help connect-plate-logo-error' : 'connect-plate-logo-help'}
                     className="portal-field text-sm" />
                   <p id="connect-plate-logo-help" className="mt-2 text-xs text-slate-400">Optional. JPG, PNG or WebP, up to 5 MB.</p>
+                  {logoSelection?.status === 'checking' && <p role="status" className="mt-2 text-sm">Checking logo…</p>}
+                  {logoSelection?.status === 'invalid' && <p id="connect-plate-logo-error" role="alert" className="mt-2 text-sm text-rose-200">Choose a valid JPG, PNG or WebP image up to 5 MB.</p>}
+                  {logoSelection && <button type="button" onClick={() => { clearLogoSelection(); logoInput.current?.focus(); }} className="portal-button mt-3">Clear selected logo</button>}
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-4 border-t border-slate-800 pt-5">
-                <button type="submit" className="portal-button portal-button-primary">{saving ? 'Saving…' : (plate ? 'Save changes' : 'Publish Connect Plate')}</button>
+                <button type="submit" disabled={!!logoSelection && logoSelection.status !== 'ready'} className="portal-button portal-button-primary">{saving ? 'Saving…' : (plate ? 'Save changes' : 'Publish Connect Plate')}</button>
                 <Link href="/analytics" className="text-sm font-semibold text-blue-300 hover:underline">View analytics</Link>
               </div>
             </fieldset>
@@ -213,7 +252,7 @@ export default function ConnectPlateEditor({ editing = false }: { editing?: bool
             {liveUrl ? <>
               <p className="mt-2 text-sm text-slate-300">Share this link or scan the QR code to open your Connect Plate.</p>
               <div className="mt-5 w-fit rounded-xl bg-white p-4"><QRCodeCanvas value={liveUrl} size={144} title="Connect Plate QR code" /></div>
-              <input aria-label="Public page address" readOnly value={liveUrl} onFocus={event => event.currentTarget.select()}
+              <input ref={publicAddress} aria-label="Public page address" readOnly value={liveUrl} onFocus={event => event.currentTarget.select()}
                 className="portal-field mt-5 text-sm" />
               <div className="mt-4 flex flex-wrap gap-2">
                 <a href={livePath} target="_blank" rel="noopener noreferrer" className="portal-button portal-button-primary">Open public page</a>

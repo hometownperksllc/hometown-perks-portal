@@ -25,7 +25,7 @@ export async function openRecoverySession(fragment: string): Promise<RecoveryAtt
       },
     });
     const { data, error } = await client.auth.setSession({ access_token: accessToken, refresh_token: refreshToken });
-    if (error?.status && error.status >= 500) return { status: "unavailable" };
+    if (error && (!error.status || error.status === 429 || error.status >= 500)) return { status: "unavailable" };
     if (error || !data.session || !data.user?.email_confirmed_at || data.user.is_anonymous) {
       return { status: "invalid" };
     }

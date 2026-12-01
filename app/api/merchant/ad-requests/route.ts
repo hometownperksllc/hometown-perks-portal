@@ -72,16 +72,26 @@ export async function PATCH(request: Request) {
     }
 
     const db = database();
-    const { data: ad, error: lookupError } = await db.from("ad_requests").select("*")
-      .eq("id", body.id).eq("user_id", user.id).maybeSingle();
+    const ownedAd = () => db.from("ad_requests").select("*").eq("id", body.id).eq("user_id", user.id).maybeSingle();
+    const { data: ad, error: lookupError } = await ownedAd();
     if (lookupError) throw lookupError;
     if (!ad) return fail("Advertisement request not found.", 404);
 
-    if (ad.preview_url === body.preview_path && ad.merchant_approval_status === body.decision) {
-      return Response.json({ success: true, request: ad }, { headers: noStore });
+    function savedReview(row: { preview_url: string | null; merchant_approval_status: string | null; merchant_feedback: string | null }) {
+      if (row.preview_url !== body.preview_path || row.merchant_approval_status !== body.decision) return null;
+      if (body.decision === "Changes Requested" && row.merchant_feedback !== feedback) {
+        return fail("A different revision request has already been saved for this proof. Refresh the timeline to view it.", 409);
+      }
+      return Response.json({ success: true, request: row }, { headers: noStore });
     }
+
+    const saved = savedReview(ad);
+    if (saved) return saved;
     if (!canReviewAd(ad, body.preview_path)) {
       return fail("This proof is no longer awaiting review. Refresh the timeline to see the latest proof and status.", 409);
+    }
+    if (!(await isStoredAdFile(db, "ad-previews", body.preview_path))) {
+      return fail("This proof is unavailable. Ask Hometown Perks for a replacement proof before reviewing it.", 409);
     }
 
     const updates = body.decision === "Approved" ? { approved_at: new Date().toISOString() } : {
@@ -95,8 +105,12 @@ export async function PATCH(request: Request) {
     }).eq("id", ad.id).eq("user_id", user.id).eq("status", "Ready for Review")
       .eq("preview_url", body.preview_path).is("merchant_approval_status", null).select("*").maybeSingle();
     if (error) throw error;
-    if (!data) return fail("This proof changed during review. Refresh the timeline and open the latest proof.", 409);
-    return Response.json({ success: true, request: data }, { headers: noStore });
+    if (data) return Response.json({ success: true, request: data }, { headers: noStore });
+
+    const latest = await ownedAd();
+    if (latest.error) throw latest.error;
+    const completed = latest.data && savedReview(latest.data);
+    return completed || fail("This proof changed during review. Refresh the timeline and open the latest proof.", 409);
   } catch {
     return fail("Unable to save your review. Try again.", 503);
   }

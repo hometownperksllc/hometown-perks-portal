@@ -29,7 +29,8 @@ const plateFields = {
   google_review_link: 'https://reviews.example.test/market', phone: '(555) 867-5309', featured_message: 'Welcome!',
 };
 const storedPlate = { ...plateFields, id: plateId, user_id: ownerId, slug: 'example-market', logo_url: logoUrl };
-const png = new Blob([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], { type: 'image/png' });
+const png = new Blob([Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADElEQVQImWP4//8/AAX+Av5Y8msOAAAAAElFTkSuQmCC', 'base64')], { type: 'image/png' });
+const truncatedPng = png.slice(0, 8, 'image/png');
 
 function handlers(path, db, user = { id: ownerId }) {
   return load(path, {
@@ -69,8 +70,26 @@ test('public destinations accept web links and format existing telephone numbers
   assert.equal(helper.storedPublicLogoUrl(logoUrl, () => 'unused'), logoUrl);
 });
 
+test('link validation applies the same length limit before and after URI encoding', () => {
+  const raw = `https://market.example.test/${'é'.repeat(200)}`;
+  assert.ok(raw.length < 1000);
+  assert.ok(new URL(raw).href.length > 1000);
+  const result = helper.parseConnectPlateFields({ ...plateFields, website: raw });
+  assert.match(result.error, /1,000 characters/);
+
+  const short = helper.normalizeWebLink('https://market.example.test/café');
+  assert.equal(short, 'https://market.example.test/caf%C3%A9');
+  assert.equal(helper.normalizeWebLink(short), short);
+  assert.equal(helper.connectPlateName('Market\0Name'), null);
+  assert.match(helper.parseConnectPlateFields({ ...plateFields, featured_message: 'Welcome\0' }).error, /featured message/);
+});
+
 test('logo validation checks declared type, size, signature and the merchant folder', async () => {
   assert.equal(await helper.validatedLogoExtension(png), 'png');
+  assert.equal(await helper.validatedLogoExtension(truncatedPng), null);
+  const webp = new Blob([Buffer.from('UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAUAmJaQAA3AA/vz0AAA=', 'base64')], { type: 'image/webp' });
+  assert.equal(await helper.validatedLogoExtension(webp), 'webp');
+  assert.equal(await helper.validatedLogoExtension(webp.slice(0, 24, 'image/webp')), null);
   assert.equal(await helper.validatedLogoExtension(new Blob(['wrong format'], { type: 'image/png' })), null);
   assert.equal(await helper.validatedLogoExtension(new Blob([new Uint8Array(5 * 1024 * 1024 + 1)], { type: 'image/png' })), null);
   assert.equal(helper.merchantLogoPath(logoPath, ownerId), logoPath);
@@ -130,6 +149,7 @@ test('first publish assigns the merchant ID and resolves public address collisio
 
 test('editing a business preserves its public address and existing logo unless a verified replacement is provided', async () => {
   const updates = [];
+  let uploadedLogo = png;
   const query = {
     filters: [],
     update(values) { updates.push(values); this.filters = []; return this; },
@@ -145,7 +165,7 @@ test('editing a business preserves its public address and existing logo unless a
     storage: { from(bucket) {
       assert.equal(bucket, 'business-logos');
       return {
-        async download(path) { assert.equal(path, logoPath); return { data: png, error: null }; },
+        async download(path) { assert.equal(path, logoPath); return { data: uploadedLogo, error: null }; },
         getPublicUrl(path) { assert.equal(path, logoPath); return { data: { publicUrl: logoUrl } }; },
       };
     } },
@@ -162,6 +182,10 @@ test('editing a business preserves its public address and existing logo unless a
   const replacement = await POST(request(editorPath, { ...payload, logoPath }));
   assert.equal(replacement.status, 200);
   assert.equal(updates[1].logo_url, logoUrl);
+  uploadedLogo = truncatedPng;
+  const invalidReplacement = await POST(request(editorPath, { ...payload, logoPath }));
+  assert.equal(invalidReplacement.status, 400);
+  assert.equal(updates.length, 2);
 });
 
 test('guest page views and configured link clicks record counts against the looked-up plate owner', async () => {

@@ -44,6 +44,7 @@ export default defineConfig({
     reuseExistingServer: false,
     env: {
       PORTAL_ORIGIN: baseURL,
+      INQUIRY_PUBLIC_ORIGIN: baseURL,
       PAID_ENROLLMENT_ENABLED: "false",
       RECURRING_BILLING_ENABLED: "false",
       SQUARE_ENVIRONMENT: "sandbox",
