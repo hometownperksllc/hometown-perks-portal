@@ -68,6 +68,8 @@ begin
     raise check_violation using message = 'Supply every configured button exactly once.';
   end if;
 
+  -- Keep this a single UPDATE. The deferrable constraint checks the final order
+  -- at statement end, so two occupied positions can be swapped atomically.
   update public.connect_plate_buttons b set position = requested.position::integer
   from unnest(p_keys) with ordinality as requested(key, position)
   where b.plate_id = p_plate_id and b.button_key = requested.key;

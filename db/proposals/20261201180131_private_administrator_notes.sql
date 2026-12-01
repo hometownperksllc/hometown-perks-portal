@@ -26,7 +26,9 @@ alter table public.administrator_ad_notes enable row level security;
 alter table public.administrator_ad_note_revisions enable row level security;
 revoke all on public.administrator_ad_notes, public.administrator_ad_note_revisions
   from public, anon, authenticated, service_role;
-grant select, insert on public.administrator_ad_notes, public.administrator_ad_note_revisions to service_role;
+grant insert on public.administrator_ad_notes, public.administrator_ad_note_revisions to service_role;
+grant select (id) on public.administrator_ad_notes to service_role;
+grant select (note_id, revision, action) on public.administrator_ad_note_revisions to service_role;
 
 create function public.add_portal_administrator_note(p_actor uuid, p_ad_id uuid, p_body text)
 returns uuid language plpgsql security invoker set search_path = '' as $$
@@ -43,7 +45,9 @@ create function public.revise_portal_administrator_note(
   p_actor uuid, p_note_id uuid, p_expected_revision integer, p_body text, p_reason text
 )
 returns integer language plpgsql security invoker set search_path = '' as $$
-declare latest public.administrator_ad_note_revisions;
+declare
+  latest_revision integer;
+  latest_action text;
 begin
   perform public.require_portal_owner(p_actor);
   -- The note itself is immutable. This lock serializes revisions without an UPDATE grant.
@@ -51,9 +55,9 @@ begin
   if not exists (select from public.administrator_ad_notes where id = p_note_id) then
     raise no_data_found;
   end if;
-  select * into latest from public.administrator_ad_note_revisions
+  select revision, action into latest_revision, latest_action from public.administrator_ad_note_revisions
     where note_id = p_note_id order by revision desc limit 1;
-  if p_expected_revision is distinct from coalesce(latest.revision, 0) or latest.action = 'redacted' then
+  if p_expected_revision is distinct from coalesce(latest_revision, 0) or latest_action = 'redacted' then
     raise serialization_failure using message = 'The note has changed or has already been redacted.';
   end if;
   insert into public.administrator_ad_note_revisions (note_id, revision, editor_user_id, action, body, reason)
@@ -63,7 +67,10 @@ begin
 end;
 $$;
 
-create view public.administrator_ad_current_notes with (security_invoker = true) as
+-- Only the service can query this owner-privileged projection. It exposes a
+-- current body, never a prior revision or a redacted original. Keep the base
+-- text available only to a separately authorized database auditor.
+create view public.administrator_ad_current_notes with (security_barrier = true) as
 select n.id, n.ad_request_id, n.author_user_id, n.created_at,
   coalesce(r.revision, 0) as revision, coalesce(r.action = 'redacted', false) as redacted,
   case when r.revision is null then n.body else r.body end as body

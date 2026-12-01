@@ -46,7 +46,7 @@ begin
   if tg_op = 'UPDATE' and old.status = 'converted' then
     if (new.status, new.merchant_id, new.converted_by, new.converted_at)
       is distinct from (old.status, old.merchant_id, old.converted_by, old.converted_at) then
-      raise check_violation using message = 'Existing conversion details are immutable.';
+      raise check_violation using message = 'Converted leads cannot be reopened or relinked.';
     end if;
   elsif new.status = 'converted' then
     if tg_op = 'INSERT' then
@@ -85,6 +85,11 @@ begin
   if p_status is null or p_archived is null or (p_merchant_id is not null and p_status <> 'converted') then
     raise check_violation using message = 'Invalid lead archive or merchant selection.';
   end if;
+  if previous.status = 'converted' and (
+    p_status <> 'converted' or (p_merchant_id is not null and p_merchant_id <> previous.merchant_id)
+  ) then
+    raise check_violation using message = 'Converted leads cannot be reopened or relinked.';
+  end if;
   if p_status = 'converted' and previous.status is distinct from 'converted' and p_merchant_id is null then
     raise check_violation using message = 'Select an existing merchant to approve conversion.';
   end if;
@@ -101,7 +106,7 @@ begin
         archived_at = case when p_archived then coalesce(previous.archived_at, change_time) end,
         converted_at = case when p_status = 'converted' then coalesce(previous.converted_at, change_time) end,
         converted_by = case when p_status = 'converted' then coalesce(previous.converted_by, p_actor) end,
-        merchant_id = coalesce(p_merchant_id, previous.merchant_id),
+        merchant_id = case when p_status = 'converted' then coalesce(previous.merchant_id, p_merchant_id) end,
         revision = previous.revision + 1,
         updated_at = change_time
     where inquiry_id = p_inquiry_id returning * into saved;

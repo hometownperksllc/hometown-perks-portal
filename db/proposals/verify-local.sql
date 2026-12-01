@@ -74,6 +74,7 @@ declare
   lead_id uuid := '00000000-0000-4000-8000-000000000050';
   custom_button text := 'custom:00000000-0000-4000-8000-000000000099';
   note_id_value uuid;
+  converted_before public.advertiser_lead_workflow;
   confirmation public.ad_schedule_metadata;
   agreement_state text;
 begin
@@ -131,8 +132,18 @@ begin
   end;
   assert public.revise_portal_administrator_note(owner_id, note_id_value, 1, null, 'Remove from ordinary display') = 2;
   assert (select redacted and body is null from public.administrator_ad_current_notes where id = note_id_value);
-  assert (select count(*) = 2 from public.administrator_ad_note_revisions where editor_user_id = owner_id and note_id = note_id_value);
-  assert (select body = 'Original private note' from public.administrator_ad_notes where id = note_id_value);
+  assert (select array_agg(action order by revision) = array['corrected', 'redacted']
+    from public.administrator_ad_note_revisions where note_id = note_id_value);
+  begin
+    perform body from public.administrator_ad_notes where id = note_id_value;
+    raise exception 'ordinary service could read an original redacted note';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform body from public.administrator_ad_note_revisions where note_id = note_id_value;
+    raise exception 'ordinary service could read prior note text';
+  exception when insufficient_privilege then null;
+  end;
   assert not exists (select from public.ad_communications where body like '%private note%');
   begin
     perform public.revise_portal_administrator_note(owner_id, note_id_value, 2, 'Restore a redaction', 'Attempt');
@@ -202,10 +213,36 @@ begin
     raise exception 'conversion accepted without a merchant';
   exception when check_violation then null;
   end;
-  perform public.save_portal_advertiser_lead(owner_id, lead_id, 6, 'converted', null, false, merchant_record, 'Owner approved');
+  converted_before := public.save_portal_advertiser_lead(owner_id, lead_id, 6, 'converted', null, false, merchant_record, 'Owner approved');
   assert (select status = 'converted' and converted_by = owner_id and merchant_id = merchant_record
     from public.advertiser_lead_workflow where inquiry_id = lead_id);
   assert (select count(*) = 7 from public.advertiser_lead_activity where inquiry_id = lead_id);
+  begin
+    perform public.save_portal_advertiser_lead(owner_id, lead_id, 7, 'onboarding', null, false);
+    raise exception 'the save routine reopened a converted lead';
+  exception when check_violation then
+    assert sqlerrm = 'Converted leads cannot be reopened or relinked.';
+  end;
+  begin
+    perform public.save_portal_advertiser_lead(owner_id, lead_id, 7, 'converted', null, false,
+      '00000000-0000-4000-8000-000000000011');
+    raise exception 'the save routine relinked a converted lead';
+  exception when check_violation then null;
+  end;
+  begin
+    update public.advertiser_lead_workflow set status = 'interested',
+      converted_at = null, converted_by = null, merchant_id = null where inquiry_id = lead_id;
+    raise exception 'a direct update bypassed the terminal conversion guard';
+  exception when check_violation then null;
+  end;
+  assert (select to_jsonb(w) = to_jsonb(converted_before) from public.advertiser_lead_workflow w where inquiry_id = lead_id);
+  assert (select count(*) = 7 from public.advertiser_lead_activity where inquiry_id = lead_id);
+  perform public.save_portal_advertiser_lead(owner_id, lead_id, 7, 'converted', null, true, null, 'Archive converted lead');
+  perform public.save_portal_advertiser_lead(owner_id, lead_id, 8, 'converted', null, false, null, 'Restore converted lead');
+  assert (select archived_at is null and status = 'converted' and merchant_id = merchant_record
+      and converted_at = converted_before.converted_at and converted_by = owner_id
+    from public.advertiser_lead_workflow where inquiry_id = lead_id);
+  assert (select count(*) = 9 from public.advertiser_lead_activity where inquiry_id = lead_id);
   begin
     delete from public.advertiser_inquiries where id = lead_id;
     raise exception 'inquiry deletion silently erased lead history';
@@ -219,8 +256,13 @@ begin
     (plate_id_value, 'website', 1, null, null),
     (plate_id_value, custom_button, 2, 'Menu', 'https://example.invalid/menu?view=mobile');
   perform public.reorder_portal_connect_plate_buttons(merchant, plate_id_value, array[custom_button,'website']);
+  assert (select array_agg(button_key order by position) = array[custom_button,'website'] and
+    array_agg(position order by position) = array[1,2] from public.connect_plate_buttons where plate_id = plate_id_value);
   assert (select array_agg(button_type order by display_order) = array['custom','website','email']
     from public.get_portal_connect_plate_buttons(plate_id_value));
+  perform public.reorder_portal_connect_plate_buttons(merchant, plate_id_value, array['website',custom_button]);
+  assert (select array_agg(button_key order by position) = array['website',custom_button] and
+    array_agg(position order by position) = array[1,2] from public.connect_plate_buttons where plate_id = plate_id_value);
   assert (select destination = 'contact@example.invalid' from public.get_portal_connect_plate_buttons(plate_id_value) where button_type = 'email');
   assert (select slug = 'permanent-slug' and website = 'https://example.invalid'
     from public.connect_plate_setups where id = plate_id_value);
@@ -270,6 +312,7 @@ begin
   assert (select count(*) = 2 from public.merchant_document_events where kind in ('archived', 'restored') and actor_user_id = owner_id);
   assert (select count(*) = 2 from public.merchant_document_events where kind in ('uploaded', 'renamed'));
   assert (select storage_path = 'private/agreement.pdf' from public.merchant_documents where id = document_id);
+  perform public.save_portal_document_lifecycle(owner_id, new_document, 0, 'agreement', 'pending', null, true);
   begin
     delete from public.merchant_documents where id = document_id;
     raise exception 'document deletion silently erased history';
@@ -300,6 +343,13 @@ begin
 end;
 $$;
 reset role;
+do $$
+begin
+  assert (select count(*) = 1 from public.administrator_ad_notes where body = 'Original private note');
+  assert (select count(*) = 1 from public.administrator_ad_note_revisions
+    where body = 'Corrected private note' and editor_user_id = '00000000-0000-4000-8000-000000000003');
+end;
+$$;
 
 set local role authenticated;
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-000000000001';
@@ -308,6 +358,7 @@ declare first_read timestamptz;
 begin
   assert (select count(*) = 1 from public.ad_requests);
   assert (select count(*) = 2 from public.merchant_documents);
+  assert exists (select from public.merchant_documents where id = '00000000-0000-4000-8000-000000000031');
   assert (select count(*) = 1 from storage.objects where bucket_id = 'ad-previews' and name like '%/new.png');
   assert not exists (select from storage.objects where name like '%/legacy.png');
   assert (select count(*) = 2 from public.portal_notification_records);
