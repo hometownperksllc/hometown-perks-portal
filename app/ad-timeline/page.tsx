@@ -116,6 +116,12 @@ export default function AdTimelinePage() {
     }
   }
 
+  const search = query.trim().toLowerCase();
+  const matchingRequests = page.kind === "ready" ? page.requests.filter(request =>
+    (!statusFilter || adStatus({ ...request, preview_url: request.preview_path }) === statusFilter) &&
+    `${request.promotion_title ?? ""} ${advertisementReference(request.id)}`.toLowerCase().includes(search)
+  ) : [];
+
   return (
     <main className="portal-workspace">
       <div className={`portal-container ${styles.workspace}`}>
@@ -147,10 +153,13 @@ export default function AdTimelinePage() {
           <label>Advertisement status <select className="portal-field" value={statusFilter} onChange={event => setStatusFilter(event.target.value)}><option value="">All statuses</option>{AD_STATUSES.map(status => <option key={status}>{status}</option>)}</select></label>
         </div>
       )}
-      {page.kind === "ready" && page.requests.filter(request =>
-        (!statusFilter || adStatus({ ...request, preview_url: request.preview_path }) === statusFilter) &&
-        `${request.promotion_title ?? ""} ${advertisementReference(request.id)}`.toLowerCase().includes(query.trim().toLowerCase())
-      ).map((request, index) => {
+      {page.kind === "ready" && page.requests.length > 0 && matchingRequests.length === 0 && (
+        <section className={`portal-panel ${styles.panel} ${styles.empty}`}>
+          <p role="status">No advertisements match your filters.</p>
+          <button className="portal-button" type="button" onClick={() => { setQuery(""); setStatusFilter(""); }}>Clear filters</button>
+        </section>
+      )}
+      {matchingRequests.map((request, index) => {
         const status = adStatus({ ...request, preview_url: request.preview_path });
         const canReview = Boolean(request.preview && request.preview_path && canReviewAd({ ...request, preview_url: request.preview_path }, request.preview_path));
         const title = request.promotion_title || "Advertisement request";
