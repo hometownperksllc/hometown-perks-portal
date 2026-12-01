@@ -1,75 +1,66 @@
 # Hometown Perks database migration review
 
-**Review only.** These seven SQL files are proposed for the Supabase development project `hometown-perks-development` (`xmugwsvdzdjywpejoprh`) and were prepared from portal-development commit `2c76024`. They are outside `db/migrations/` and are omitted by the development bootstrap. Each forward file opens and commits its own transaction. The SQL itself is portable PostgreSQL and does not verify the project name. Before any authorized application, verify the project reference and compare its migration history with the reviewed baseline.
+The seven drafts target `hometown-perks-development` (`xmugwsvdzdjywpejoprh`). Keep them in `db/proposals/` until explicitly approved. The development bootstrap reads `db/migrations/`, so it excludes these proposals and the rollback. Apply the drafts in filename order if approved. The SQL has no connection settings and can run on any compatible database. Verify the project reference and baseline migration history before any approved use.
 
-The design uses separate tables keyed to existing records. It leaves existing account, advertisement, document, lead and Connect Plate rows in place and performs no backfill. The two baseline-table triggers start gathering history on future writes. No forward file contains a DROP, DELETE, TRUNCATE, storage operation or existing-policy change. The REVOKE statements apply only to newly created objects and protect them from default browser-role grants. Existing public Connect Plate behavior and existing private-file authorization are unaffected.
+The drafts add tables, functions and triggers. They do not backfill or change existing rows, tenant policies, Storage rules, Connect Plate slugs or destinations. Apart from recipient-scoped notification reads and mark-as-read access, new records and workflow functions are server-only. Private data uses row-level security and explicit grants. Server routes must derive actor IDs from verified authentication and keep service credentials on the server. The database checks the acting owner or ad/plate ownership where the workflow accepts an actor.
 
-On a future parent-record deletion, the foreign keys intentionally cascade to that record's new metadata and history. Deleting an Auth user clears nullable actor references, except notification records addressed to that user are removed. Removing a linked merchant clears its ID from the lead record and preserves the conversion. These actions occur only on a future parent deletion. If retention after deletion is required, revise the foreign keys and retention design before approval.
+## 01. Advertisement history and attribution
 
-## 01. Advertisement status, communications and proof versions
+The first tracked edit preserves the previous legacy status, decision, messages and proof reference as an observation. It copies an existing approval timestamp if present. The observation does not imply a date or author for any other historical action. Unedited advertisements retain their legacy data in the original row. The first replacement of a legacy proof can retain its object reference with unknown publication time. External or signed legacy references are private metadata. Existing Storage authorization still governs proof access.
 
-Adds status and merchant-decision events, two-way communication entries and a manifest of internal proof object paths. Existing review routes continue reading and writing their existing fields. The trigger captures changed status or decision values and changed, nonblank messages. It captures a previous internal path when first replaced and flags it as a legacy observation. This does not infer its original publication date or recover older versions that are absent from the database rows. Current and previous external proof URLs remain in their existing legacy workflow only. The service retains one version per distinct path, and future proof uploads should continue using new paths.
+New stage changes and messages carry a database event time, a shared ordered sequence and, when provided, an authenticated actor. Same-write events share an event time and sort by `event_order`. Existing application writes keep working. A write from the existing service routes without authenticated actor context records the action with an unknown author. To attribute new portal actions end to end, the API must authenticate the actor, call `set_portal_ad_actor` and execute its existing validated mutation within the **same database transaction**. Two independent PostgREST requests do not share context. Use that contract for submissions, stage updates, proof changes and reviews before enabling user-facing attribution. The trigger checks subject ownership or administrator membership and consumes context for the matching ad after capture. An administrator sending a merchant-facing update is distinct from a merchant sending feedback.
 
-New tables are server-only. The trigger runs with the writer's permissions in the same transaction. Future routes must check ad ownership before returning any history and sign only approved private file paths. Existing storage policies continue to expose the current proof to its merchant. Historical file access is a separate business decision. Owner identity and merchant identity are not inferred for existing service-role writes.
-
-Rollback removes the trigger on `ad_requests` and the new function and tables. The current stage, decision, legacy messages, current proof and storage objects stay in place. Export any recorded history required before dropping the tables.
+Rollback drops the capture trigger, shared owner check, actor helper, sequence and history tables after reverting features that use them. Export any data that must be kept. Base ad records and proof objects remain in place.
 
 ## 02. Private administrator notes
 
-Creates a separate, append-only notes table with optional author attribution. The current `ad_requests.admin_notes` column is an update already visible to merchants and stays in use for that purpose. No old content is copied into the private table. The future administrator endpoint must verify membership in `portal_admin_users` on every request. Private notes must be excluded from merchant payloads, notifications and proof links.
+Verified owners can add notes and append corrections or redactions with the acting owner, time, reason and expected revision. The original and previous revisions stay in the restricted audit tables. The current-notes view shows only the newest body and hides the body after a redaction. The ordinary owner interface should query this view, and merchant payloads, messages and notifications must exclude these notes entirely. Retained originals should only be exposed through a separately approved audit-access workflow.
 
-Rollback removes the notes table after the owner UI/API is reverted. Existing advertisement text is unaffected. Export private notes under the agreed retention rules before removal.
+Rollback drops the view, workflow functions and note tables. Merchant-visible ad updates are unaffected. Export private audit material only under the accepted retention policy.
 
-## 03. Advertisement types and confirmed dates
+## 03. America/New_York schedule confirmations
 
-Adds optional ad type, a paired confirmed start/end date, confirmation time and confirming user. Date ordering and required field combinations are enforced in PostgreSQL. Existing requested dates and stage are untouched. Future owner writes should check that the current proof is approved, confirm or amend dates atomically with any applicable stage change and use the confirmed dates in the merchant view. The database does not change dates or promote a request to Scheduled or Running when a metadata row is saved.
+The latest schedule revision is the active confirmation. Start and end are inclusive New York calendar dates. The generated UTC bounds are local midnight on the start date and local midnight after the end date. This yields 23- or 25-hour days on daylight-saving transitions as appropriate. Overlaps between ads are permitted. A verified owner confirms or reschedules an ad with an approved current internal proof. Rescheduling appends a revision with an owner, timestamp and reason. An expected revision guards against concurrent edits. The SQL does not change requested dates, set an existing ad stage, publish an ad or create a scheduler.
 
-Rollback removes the metadata table. Existing requests, prior stage changes and proof approvals remain. Export confirmed schedules before dropping the metadata.
+Rollback drops the scheduling function and revision table. Export the confirmed dates if needed. Existing requests and stages stay in place.
 
-## 04. Advertiser leads and onboarding
+## 04. Advertiser lifecycle, reminders and conversion
 
-Adds one optional workflow record and an append-only activity log per existing inquiry. Represents contact, follow-up, archive and conversion activity. A new conversion must link to an existing merchant. The existing inquiry retains its submission and consent timestamp. The draft allows multiple inquiries to link to the same merchant. It creates no accounts or invitations. In the future, the owner service should verify the linked merchant, derive activity authors from authentication, and commit a status change and its activity record together.
+Supports New, Contacted, Follow-up Needed, Interested, Onboarding, Converted and Not Interested. Original inquiries remain available without a workflow row and show as New until their first owner action. The save routine locks the inquiry, checks the expected revision, and writes the workflow and its actor-attributed activity in one transaction. Optional detail supports manual contact notes. Reminders have an exact due time and can be listed from the owner-only due query. Archived leads are excluded and can be restored. A terminal lead clears its due date. Conversion requires explicit action by a verified owner on an open Onboarding lead and an existing merchant link. Conversion attribution is retained. There is no automatic account provision, invitation or email.
 
-Rollback removes the trigger, helper function and two lead tables. Original inquiries and consent timestamps remain. If a separately approved app flow ever provisions accounts, application rollback must preserve those accounts and reconcile their links using an export.
+Rollback drops the workflow and reminder functions, guard trigger and activity tables. Original inquiries, consent and merchant accounts remain.
 
 ## 05. Connect Plate customization
 
-Adds optional public-facing business email, address and hours, TikTok, YouTube and directions links, an accent color and a promotion expiry. Adds visibility, captions and unique positions for built-in and custom buttons. Existing settings remain the fallback when customization is absent. This proposal does not write to the slug, URL, QR code destination or existing business link fields. Existing click tracking for the original buttons stays in place. Tracking new button types would require a separate approved analytics decision and schema change.
+New metadata uses sidecar tables. Existing built-in destinations come from the original plate fields and are returned unchanged for the portal's existing URL and phone normalizers. New buttons have a stable key and derived type. Website, Facebook, Instagram, Google review, phone, TikTok, YouTube, email and directions are typed built-ins. Custom button links use HTTPS and a caption. SQL rejects malformed host syntax, embedded credentials, backslashes and encoded control characters in new HTTPS values. The future server must still parse and normalize the URL and validate new public details before displaying them.
 
-Future server reads must verify the current owner or merchant for editing and return a narrow projection for a published plate. Validate and normalize HTTPS links as URLs and enforce accessible contrast before publishing. Store changes to button ordering within one transaction. The unique position constraint can be deferred for multi-statement reordering.
+Button reordering is atomic, checks the whole configured list for duplicates and omissions, and requires the plate merchant or a verified owner. Explicitly ordered buttons render first. Unconfigured built-ins keep their original relative order. A stored visibility flag can hide a button without changing its destination. The resolver is server-only and should be called after resolving the same permanent public slug. It returns destinations and button types, not account fields. Existing tracking continues to use the original five button types until broader tracking is approved.
 
-Rollback removes only the customization and button tables and restores the legacy rendering path after reverting its new consumers. The existing slug, scan history and links remain in place.
+Rollback drops only the new sidecars and their functions. Existing permanent URLs, QR destinations, branding and analytics stay in place.
 
-## 06. Document categories, agreements, archiving and upload history
+## 06. Agreements, archive and retained document history
 
-Adds optional categories, an agreement status and signed date, plus reversible archive metadata. Captures future uploads, renames and lifecycle changes. Existing uploads keep their original file and timestamp. Their current upload metadata can be displayed with an explicit original-upload label. The migration does not generate historical change events, implement electronic signing or change the private PDF bucket or its 3 MiB cap. An archive is metadata. Legacy endpoints will still return archived files until a separately added app filter implements the selected visibility rules.
+The agreement states are Pending, Signed, Active, Expired, Terminated and Superseded. A signed date may remain unknown. Owner actions can archive or restore a document without changing its agreement state or touching its file. An expected revision guards against concurrent edits. The history records uploads, renames, lifecycle edits, archive and restore, with author attribution where established. Legacy rename calls do not establish an actor. Existing documents retain their current upload timestamps and Storage paths. These are metadata states and do not initiate e-signing, expiration, or deletion. Existing views and downloads require separate application changes if archived documents should be hidden.
 
-New metadata is server-only. Use the document's existing merchant association for future authorization. History captures document titles, filenames and size but excludes storage paths. Existing uploads record the uploader where available. The legacy rename call does not supply an acting user to the database. An archive row can record the acting owner when the future API enables it.
+Rollback drops the lifecycle and event triggers, workflow function and sidecar tables. Base documents and uploaded files stay in place.
 
-Rollback removes both event triggers, their function and the two document tables. The original document rows and uploaded files remain. Export any needed agreement, archive or event data before dropping the tables.
+## 07. Recipient-scoped notifications
 
-## 07. Future notification records
+The server can insert only a recipient eligible for the notification type and current subject. Proof and document notifications target the corresponding merchant. Review and approval notifications target portal owners. Authenticated recipients can read and mark read only their own currently eligible rows through RLS. A revoked owner cannot read their old owner notifications. The mark-as-read trigger stamps database time once. The server deduplicates on recipient and event key, and notification rows contain no message bodies or private file URLs. There are no automatic producers, scheduled jobs, send attempts or email integration.
 
-Adds recipient-scoped event records, deduplication and a read timestamp. The table references ads or documents by type and contains no copied message text, notes, file URLs or email addresses. There are no event producers, provider keys, jobs or delivery attempts. Future server endpoints must derive eligible recipients from verified merchant ownership or administrator membership and enforce recipient scope on reads and updates. A later email integration can add opt-in and delivery tracking only after those policies are confirmed.
+Rollback drops the inbox table, policies and notification functions. Ads, approvals, document files and users remain.
 
-Rollback removes the notification table after reverting consumers. Ads, documents and accounts remain in place. Export notification state only if required.
+## Retention and rollback
 
-## Rollback and local verification
+Important audit, lead and document records use restrictive foreign keys. A hard deletion of a parent with retained records is blocked, including a cascading account deletion that would otherwise remove such an ad. Prior actors are stored as stable UUIDs so removal of an identity does not rewrite authorship. Legacy rows are not bulk-backfilled. Document Storage deletion is separate from database row deletion and still requires its own explicitly approved workflow. Disposable notification and plate-configuration rows can follow the relevant parent deletion.
 
-For each migration, revert its application consumers first. For a non-destructive rollback, keep the new tables under their existing access restrictions and disable future capture by removing the applicable trigger under separate approval. If the new tables need to be removed, take a restricted backup and review `rollback.sql` before running any relevant section. The explicit DROP statements in that file remove **new feature data**. They are separate from the forward proposals and do not delete base records, policies or files.
+Revert application consumers before rollback. Retaining the new tables is safer once they contain history. Before using the explicit destructive `rollback.sql`, export data under the approved retention policy. That SQL removes new objects and their collected data and does not delete existing business rows or uploaded files.
 
-`bash db/proposals/verify-local.sh` tests the bootstrap, all seven proposals and the rollback against synthetic fixtures in an isolated PostgreSQL 17 Docker container. It models the Supabase roles, `auth.uid()` and storage-policy functions. It checks database behavior and grants locally, without issuing hosted API calls or contacting an email or payment provider.
+## Decisions before applying or enabling features
 
-## Decisions for Hometown Perks
+- Confirm the retention period, who may see redacted originals, and the approved export or erasure procedure when retained history blocks account, advertisement or document deletion.
+- Confirm which prior messages and proof versions the merchant can see, which ad-type values to offer, and whether archived documents stay visible to merchants.
+- Approve application integration for verified ad-actor transactions, the owner reminder interface, and the intended public Connect Plate fields. Owner reminders are in-portal only in these drafts. Any email or account invitations require separate approval.
+- Explicitly approve applying the seven drafts to the development database. No hosted database application is part of this review.
 
-| Feature | Decision to confirm |
-| --- | --- |
-| Advertisement history | Which prior messages and proof versions should merchants see? How long should versioned files and their records be retained? |
-| Private notes | Which owner or administrator roles should be able to view notes? Can notes be corrected or redacted, and how long should they be retained? |
-| Scheduling | What ad types should appear in the UI? Are dates inclusive and which local timezone applies? Who can confirm or reschedule, and are overlaps allowed? |
-| Leads and onboarding | What follow-up stages and reminders should the owner see? Should converting a new lead eventually create an invitation, and who confirms it? When may stale inquiries be archived or purged? |
-| Connect Plate | Which business fields should be public by default? Should merchants approve a preview before updates appear? Are custom URLs and unrestricted accessible brand colors acceptable? |
-| Documents | Which categories and agreement states do you use? Can merchants still see archived files? Who can archive, restore or record a signature, and what retention is required? |
-| Notifications | Which events should notify merchants or owners? Which should be in-portal versus email? What email consent and retention rules apply? |
-
-Until decisions are made, the draft assumes manual owner actions, additive metadata, stable public URLs, and no automated publication, billing, invitation or email delivery.
+Run `bash db/proposals/verify-local.sh` from the repository root to verify the base schema, all seven proposals and the rollback in a temporary PostgreSQL 17 container. It uses synthetic fixtures and models Supabase roles and Storage policy functions. See `VERIFICATION-RESULTS.md` for the recorded run.

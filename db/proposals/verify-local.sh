@@ -55,7 +55,8 @@ begin
   assert to_regclass('public.portal_notification_records') is null;
   assert to_regprocedure('public.record_portal_ad_history()') is null;
   assert to_regprocedure('public.record_portal_document_event()') is null;
-  assert to_regprocedure('public.require_portal_lead_conversion_link()') is null;
+  assert to_regprocedure('public.guard_portal_lead_conversion()') is null;
+  assert to_regprocedure('public.require_portal_owner(uuid)') is null;
   assert (select count(*) = 3 from auth.users);
   assert (select count(*) = 2 from public.merchants);
   assert (select count(*) = 1 from public.ad_requests where start_date = '2030-01-03' and admin_notes = 'Ready to review');

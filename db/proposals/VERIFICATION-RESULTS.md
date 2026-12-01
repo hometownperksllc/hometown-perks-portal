@@ -1,19 +1,16 @@
 # Hometown Perks migration verification results
 
-Review prepared December 1, 2026. The verification run used the portal and SQL drafts prepared on `portal-development` from base commit `2c76024`. Proposed Supabase target is `hometown-perks-development`. The hosted development schema was inspected read-only.
-
-## Recorded results
+December 1, 2026. The revised proposals were verified against the checked-in development bootstrap in an isolated PostgreSQL 17 container. The harness used synthetic fixtures and modeled Supabase roles and Storage policies. It did not contact the hosted development or production databases.
 
 | Check | Result |
 | --- | --- |
-| All seven forward proposals | Passed against the checked-in development schema in an isolated PostgreSQL 17 Docker container |
-| Rollback SQL | Passed against the same disposable database. Baseline accounts, ad request, document reference, lead consent, permanent Connect Plate slug and fixture storage records were still present |
-| Access controls | Passed with two synthetic merchant identities and a synthetic owner. Tests checked row isolation, existing proof and document access rules, row-level security and grants on the proposed tables, and the separation of private notes from merchant-visible messages |
-| Data constraints and compatibility | Passed. Exercised legacy ad and document writes, proof version capture, lead conversion, date validation, Connect Plate links and button ordering, document history, and notification deduplication |
-| Application tests | 80 passed, 0 failed, 0 skipped |
-| Lint, TypeScript check and local production build | Passed |
-| Chromium check of the merchant ad timeline's no-match and filter-reset behavior | Passed at 390 px and 1366 px with mocked data |
+| Seven forward migrations and rollback | Passed. Existing accounts, ad data, document paths, inquiry consent, permanent plate slug and fixture Storage rows survived. |
+| Advertisement history | Passed. Verified merchant and owner attribution, shared event ordering, legacy snapshots and proof references with unknown publication date, and compatibility with unattributed legacy saves. Cross-tenant attribution and merchant-authored owner updates were rejected. |
+| Private notes | Passed. Verified owner-only creation, audited correction and redaction, a hidden redacted body in the current view, and rejection of stale edits or editing after redaction. |
+| Scheduling | Passed. Verified owner authorization, current proof approval, inclusive dates, 23- and 25-hour New York days, reschedule history, stale revision rejection and permissible overlap. |
+| Lead workflow | Passed. Verified contact activity, due reminders, archive and restore, Onboarding and explicit owner conversion to an existing merchant. |
+| Connect Plate | Passed. Verified custom HTTPS and typed built-ins, ordering, cross-tenant denial, unsafe link rejection and preservation of the slug and existing destination. |
+| Documents and retention | Passed. Verified all six agreement states, archive and restore events, unchanged file references and rejection of parent hard deletes that would lose ad, lead or document history. |
+| Notifications | Passed. Verified eligible recipient creation, deduplication, one-time database-stamped read status, cross-tenant denial, existing document and proof visibility, and removal of inbox access after owner membership is revoked. |
 
-The database harness used synthetic fixtures and modeled Supabase roles and storage-policy helpers. It did not validate a hosted installation of these proposals or test end-to-end application flows that rely on the new tables. This folder includes the exact reviewed SQL and both verification scripts for reproducibility.
-
-These are the recorded results from the original review. No migrations or rollback scripts were run while preparing this commit. The SQL is for review and requires explicit approval before applying to a hosted database.
+The current run validates the SQL and rollback with synthetic data. End-to-end application integration for the new tables and actor context is a separate phase. The previous application review recorded 80 passing automated tests, lint, type checking and a local production build. No application code changed in this proposal revision.
