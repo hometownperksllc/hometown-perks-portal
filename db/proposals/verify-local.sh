@@ -2,6 +2,16 @@
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 
+# The historical review starts from the pre-migration schema and seeds before applying
+# the seven drafts. Keep that sequence when the canonical bootstrap already includes them.
+if ! compgen -G '20*_ad_audit_history.sql' >/dev/null; then
+  reviewed=$(mktemp -d)
+  trap 'rm -rf -- "$reviewed"' EXIT
+  git -C ../.. archive e60ab2b7ad9faea143ae180065ae9db5f41fe72b db | tar -x -C "$reviewed"
+  bash "$reviewed/db/proposals/verify-local.sh"
+  exit
+fi
+
 # No published port, external network route, mounted data or real credentials.
 container=$(docker run --rm --detach --pull=never --network none   --env POSTGRES_HOST_AUTH_METHOD=trust postgres:17)
 api_container=''

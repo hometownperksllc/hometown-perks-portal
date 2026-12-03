@@ -1,6 +1,6 @@
 # Hometown Perks database migration review
 
-The seven drafts target `hometown-perks-development` (`xmugwsvdzdjywpejoprh`). Keep them in `db/proposals/` until explicitly approved. The development bootstrap reads `db/migrations/`, so it excludes these proposals and the rollback. Apply the drafts in filename order if approved. The SQL has no connection settings and can run on any compatible database. Verify the project reference and baseline migration history before any approved use.
+This folder preserves the historical review, rollback reference and isolated tests. The seven approved forward files were applied only to `hometown-perks-development` (`xmugwsvdzdjywpejoprh`) on December 3, 2026. Their canonical copies are in `db/migrations/` under the versions Supabase recorded. See [the development migration report](../development-migration-20261203.md) for the mapping and verification results. Use the normal development bootstrap only for a fresh database.
 
 The drafts add tables, functions and triggers. They do not backfill or change existing rows, tenant policies, Storage rules, Connect Plate slugs or destinations. Apart from recipient-scoped notification reads and mark-as-read access, new records and workflow functions are server-only. Private data uses row-level security and explicit grants. Server routes must derive actor IDs from verified authentication and keep service credentials on the server. The database checks the acting owner or ad/plate ownership where the workflow accepts an actor.
 
