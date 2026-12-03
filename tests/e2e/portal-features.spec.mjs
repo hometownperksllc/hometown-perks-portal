@@ -115,6 +115,53 @@ test("merchant sees earlier ad activity with unknown authors and no private note
   await expect(page.getByText("Private administrator notes")).toHaveCount(0);
 });
 
+test("merchant recovers from a stale proof and sees attributed revision history", async ({page})=>{
+  const instant="2026-12-01T12:00:00Z";
+  const feedback="Please enlarge the heading.";
+  const proofPath=`${user.id}/${id}/updated-proof.png`;
+  const ad={
+    id,user_id:user.id,business_name:"Sample shop",promotion_title:"Winter proof",
+    status:"Ready for Review",merchant_approval_status:null,created_at:instant,
+    uploaded_files:[],preview_url:proofPath,
+  };
+  let attempts=0;
+  await mockPortal(page,(request,url)=>{
+    if(url.pathname==="/rest/v1/ad_requests")return {json:[ad]};
+    if(url.pathname.startsWith("/storage/v1/object/sign/ad-previews/")){
+      return {json:{signedURL:"/object/sign/ad-previews/updated-proof.png?token=synthetic"}};
+    }
+    if(url.pathname==="/api/merchant/ad-requests" && request.method()==="PATCH"){
+      attempts++;
+      expect(request.postDataJSON()).toMatchObject({id,preview_path:proofPath,decision:"Changes Requested",feedback});
+      if(attempts===1)return {status:409,json:{error:"This proof changed during review."}};
+      Object.assign(ad,{status:"Changes Requested",merchant_approval_status:"Changes Requested",merchant_feedback:feedback});
+      return {json:{request:ad}};
+    }
+    if(url.pathname==="/api/ad-history"){
+      return {json:{events:[
+        {order:1,text:"Proof ready",actor:"owner",time:instant},
+        {order:2,text:feedback,actor:"merchant",time:instant},
+      ],versions:[],legacy:null,schedule:null}};
+    }
+    return null;
+  });
+  await page.goto(`/ad-timeline#request-${id}`);
+  for(let attempt=1;attempt<=2;attempt++){
+    await page.getByRole("button",{name:"Request changes",exact:true}).click();
+    await page.getByLabel("Requested changes").fill(feedback);
+    await page.getByRole("button",{name:"Send revision request"}).click();
+    if(attempt===1){
+      await expect(page.getByRole("dialog").getByRole("alert")).toContainText("changed during review");
+      await page.getByRole("button",{name:"Refresh timeline"}).click();
+    }
+  }
+  await expect(page.getByText("Your revision request was sent to Hometown Perks.")).toBeVisible();
+  await page.getByRole("button",{name:"Load history"}).click();
+  const history=page.getByRole("heading",{name:"Advertisement history"}).locator("../..");
+  await expect(history.getByRole("listitem").filter({hasText:"Proof ready"})).toContainText("Hometown Perks");
+  await expect(history.getByRole("listitem").filter({hasText:feedback})).toContainText("Merchant");
+});
+
 test("owner manages a private ad note separately from the merchant update",async({page})=>{
   let notes=[];
   await mockPortal(page,(request,url)=>{

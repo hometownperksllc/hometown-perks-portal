@@ -18,6 +18,11 @@ if (developmentStartup && portalUrl && portalUrl !== devProject) {
   throw new Error("Development requires the Hometown Perks development Supabase project.");
 }
 
+if (process.env.PORTAL_AD_ATTRIBUTION === "true" &&
+    (portalUrl !== devProject || process.env.VERCEL_ENV === "production")) {
+  throw new Error("Advertisement attribution is enabled only for Hometown Perks development.");
+}
+
 if (portalUrl === devProject && (process.env.SQUARE_ENVIRONMENT === "production" ||
     process.env.PAID_ENROLLMENT_ENABLED === "true" || process.env.RECURRING_BILLING_ENABLED === "true")) {
   throw new Error("Development requires Square Sandbox and closed paid enrollment and recurring billing.");
