@@ -1,3 +1,4 @@
+import { notifyProof } from "@/lib/ad-notifications";
 import { isStoredAdFile } from "@/lib/ad-storage";
 import { AD_TEXT_LIMIT, adStatus, canSetOwnerAdStatus, isAdStatus, isOwnedAdPath } from "@/lib/ad-workflow";
 import { adminFor, database } from "@/lib/billing/server";
@@ -31,7 +32,8 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    if (!(await adminFor(request))) return fail("Owner access required.", 403);
+    const owner = await adminFor(request);
+    if (!owner) return fail("Owner access required.", 403);
     const body = await request.json().catch(() => null);
     if (!validId(body?.id)) return fail("Invalid advertisement request.", 400);
     if (body.status !== undefined && !isAdStatus(body.status)) return fail("Invalid advertisement status.", 400);
@@ -51,7 +53,10 @@ export async function POST(request: Request) {
 
     if (changesProof && !isOwnedAdPath(body.preview_url, ad.user_id, ad.id)) return fail("Invalid ad proof.", 400);
     const proofSaved = changesProof && body.preview_url === ad.preview_url;
-    if (proofSaved && !changesNotes) return Response.json({ success: true, request: ad }, { headers: noStore });
+    if (proofSaved && !changesNotes) {
+      const recorded = await notifyProof(db,ad,body.preview_url);
+      return Response.json({success:true,request:ad,...(!recorded?{notificationRecorded:false}:{})},{headers:noStore});
+    }
 
     const conflict = (body.expected_status !== undefined && body.expected_status !== adStatus(ad)) ||
       (body.expected_preview_path !== undefined && body.expected_preview_path !== ad.preview_url) ||
@@ -83,6 +88,17 @@ export async function POST(request: Request) {
 
     if (!Object.keys(updates).length) return Response.json({ success: true, request: ad }, { headers: noStore });
 
+    if (process.env.PORTAL_AD_ATTRIBUTION === "true") {
+      const {data,error} = await db.rpc("write_attributed_ad_request", {
+        p_actor:owner.id,p_ad_id:ad.id,p_action:"owner_update",p_values:updates,
+        p_expected:{status:ad.status,preview_url:ad.preview_url,merchant_approval_status:ad.merchant_approval_status,
+          approved_at:ad.approved_at,...(changesNotes ? {admin_notes:ad.admin_notes} : {})},
+      }).maybeSingle();
+      if(error)throw error;
+      if(!data)return fail("This request changed while you were editing. Refresh the request and try again.",409);
+      return Response.json({success:true,request:data},{headers:noStore});
+    }
+
     let save = db.from("ad_requests").update(updates).eq("id", ad.id);
     if (changesStatus) {
       save = save.eq("status", ad.status);
@@ -93,7 +109,8 @@ export async function POST(request: Request) {
     const { data, error } = await save.select("*").maybeSingle();
     if (error) throw error;
     if (!data) return fail("This request changed while you were editing. Refresh the request and try again.", 409);
-    return Response.json({ success: true, request: data }, { headers: noStore });
+    const recorded = !changesProof || await notifyProof(db,data,body.preview_url);
+    return Response.json({success:true,request:data,...(!recorded?{notificationRecorded:false}:{})},{headers:noStore});
   } catch {
     return fail("Unable to update the advertisement request.", 503);
   }

@@ -1,0 +1,9 @@
+# Proposed atomic advertisement write RPC
+
+Review-only SQL in [20261203192542_write_attributed_ad_request.sql](20261203192542_write_attributed_ad_request.sql). This draft stays outside the development bootstrap and requires explicit approval before hosted application. It targets the existing portal development schema and depends on the approved ad history and notification migrations.
+
+The server routes authenticate the actor, validate inputs and uploaded objects, and pass their existing optimistic-concurrency snapshots to the RPC. The RPC is executable only by the service role. It checks the owner role or merchant ownership, takes the ad row lock for updates, sets the actor context and writes the ad in the same transaction. The existing triggers capture the event. The RPC also writes deduplicated in-portal proof and review notifications. A failure rolls everything back.
+
+The proposal creates a function and adjusts its grants. It has no backfill, content deletion, storage change, or billing action. Current routes continue recording unknown authors while `PORTAL_AD_ATTRIBUTION` is unset. Enable the setting only after the migration and end-to-end development verification. To revert the feature, unset the flag first. Removing the proposed function later requires separate approval.
+
+The isolated regression cases in [verify-attributed-ad-request.sql](verify-attributed-ad-request.sql) cover the service boundary, submission, owner and merchant attribution, stale writes, cross-merchant denial, notifications and rollback. Application reads never infer a historical author. Existing development routes can send in-portal notifications independently of that flag. Those legacy writes and notifications use separate calls, and retries of a saved proof or review use the same deduplication key.

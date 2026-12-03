@@ -101,6 +101,7 @@ function harness() {
 
   const overrides = {
     "@/lib/ad-workflow": workflow,
+    "@/lib/ad-notifications": { notifyProof: async () => true, notifyReview: async () => true },
     "@/lib/ad-storage": { isStoredAdFile },
     "@/lib/billing/server": {
       database: () => db,

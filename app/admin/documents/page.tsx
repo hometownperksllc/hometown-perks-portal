@@ -62,9 +62,10 @@ export default function AdminDocumentsPage() {
     setError('');
     try {
       fields.set('merchantId', selected.id);
-      await documentRequest(endpoint, fields);
+      const result = await documentRequest<{ notificationRecorded?: boolean }>(endpoint, fields);
       form.reset();
       setMessage('Document uploaded and attached to this merchant.');
+      if (result.notificationRecorded === false) setError('The document was saved, but the in-portal notification could not be recorded.');
       setLoading(true);
       setAttempt(current => current + 1);
     } catch (error) {
@@ -157,7 +158,7 @@ export default function AdminDocumentsPage() {
           <section className="space-y-4" aria-labelledby="attached-documents">
             <h2 id="attached-documents" className="text-xl font-semibold text-white">Attached documents</h2>
             {selected && loadedMerchant === merchantId && result
-              ? <DocumentList documents={result.documents} emptyMessage="No documents attached to this merchant yet."
+              ? <DocumentList owner documents={result.documents} emptyMessage="No documents attached to this merchant yet."
                 busyId={busyId} disabled={busy} titleLevel="h3" onOpen={(id, download) => void open(id, download)} />
               : <p className="portal-panel p-5 text-slate-300">{loading ? 'Loading documents…' : 'Select a merchant to view their documents.'}</p>}
           </section>

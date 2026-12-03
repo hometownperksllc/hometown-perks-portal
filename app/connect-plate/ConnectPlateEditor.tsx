@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import PlateCustomization from './PlateCustomization';
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import QRCodeBlock from '@/app/dashboard/QRCodeBlock';
 import { isDevelopmentPortal } from '@/lib/portal-environment';
@@ -279,6 +280,7 @@ export default function ConnectPlateEditor({ editing = false }: { editing?: bool
             </> : <p className="mt-2 text-sm text-slate-300">Publish your Connect Plate to get a shareable link and a QR code.</p>}
           </aside>
         </div>}
+        {loadState === 'ready' && plate && <PlateCustomization />}
       </div>
     </main>
   );

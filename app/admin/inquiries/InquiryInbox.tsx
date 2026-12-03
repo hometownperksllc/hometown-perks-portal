@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
+import LeadWorkflow, { LeadReminders } from './LeadWorkflow';
 import { OwnerRequestError, ownerRequest } from '../owner-request';
 
 type Inquiry = {
@@ -25,7 +26,7 @@ type InboxStatus =
 const pageSize = 50;
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
-function InquiryCard({ item }: { item: Inquiry }) {
+function InquiryCard({ item, onSaved }: { item: Inquiry; onSaved: () => void }) {
   const emailUrl = `mailto:${encodeURIComponent(item.email).replace('%40', '@')}`;
 
   return (
@@ -66,12 +67,14 @@ function InquiryCard({ item }: { item: Inquiry }) {
           <p className="mt-2 whitespace-pre-wrap leading-relaxed [overflow-wrap:anywhere]">{item.message}</p>
         </div>
       )}
+      <LeadWorkflow id={item.id} onSaved={onSaved} />
     </article>
   );
 }
 
 export default function InquiryInbox() {
   const [request, setRequest] = useState({ page: 0, search: '', interest: '' });
+  const [reminderRevision, setReminderRevision] = useState(0);
   const [total, setTotal] = useState(0);
   const [status, setStatus] = useState<InboxStatus>({ kind: 'loading' });
   const { page } = request;
@@ -129,6 +132,7 @@ export default function InquiryInbox() {
           )}
         </header>
 
+        <LeadReminders revision={reminderRevision} />
         <form className="portal-panel flex flex-wrap items-end gap-3 p-4" onSubmit={event => {
           event.preventDefault();
           const form = new FormData(event.currentTarget);
@@ -177,7 +181,7 @@ export default function InquiryInbox() {
               {total === 1 ? '1 inquiry' : `${visibleRange} of ${total} inquiries`}
             </p>
             <div className="grid items-start gap-4 lg:grid-cols-2 xl:gap-5">
-              {status.items.map(item => <InquiryCard key={item.id} item={item} />)}
+              {status.items.map(item => <InquiryCard key={item.id} item={item} onSaved={() => setReminderRevision(value => value + 1)} />)}
             </div>
           </section>
         ) : (

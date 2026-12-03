@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import AdHistory from "@/app/components/AdHistory";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { AdAsset } from "@/app/components/AdAsset";
 import styles from "@/app/components/advertising.module.css";
@@ -209,6 +210,7 @@ export default function AdTimelinePage() {
                 {!request.admin_notes && !request.merchant_feedback && !request.assets.length && !request.hasUnavailableFiles && <p>Updates and files attached to your request will appear here.</p>}
               </section>
             </div>
+            <AdHistory id={request.id} />
             </details>
           </article>
         );

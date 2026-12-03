@@ -1,3 +1,4 @@
+import { notifyReview } from "@/lib/ad-notifications";
 import { isStoredAdFile } from "@/lib/ad-storage";
 import { AD_ATTACHMENT_LIMIT, AD_TEXT_LIMIT, canReviewAd, isAdDecision, isOwnedAdPath, validRequestedDates } from "@/lib/ad-workflow";
 import { database, userFor } from "@/lib/billing/server";
@@ -40,17 +41,17 @@ export async function POST(request: Request) {
     const files = await Promise.all(body.files.map((path: string) => isStoredAdFile(db, "ad-request-files", path)));
     if (files.some((valid) => !valid)) return fail("One or more attachments are unavailable. Attach the files again.", 400);
 
-    const { data, error } = await db.from("ad_requests").insert({
-      id: body.id,
-      user_id: user.id,
-      business_name: merchant.data.business_name,
+    const fields = {
       promotion_title: title,
       start_date: body.requestedStart || null,
       end_date: body.requestedEnd || null,
       promotion_details: notes || null,
       request_month: new Date().toISOString().slice(0, 7),
       uploaded_files: body.files,
-    }).select("*").single();
+    };
+    const {data,error} = await (process.env.PORTAL_AD_ATTRIBUTION === "true"
+      ? db.rpc("write_attributed_ad_request",{p_actor:user.id,p_ad_id:body.id,p_action:"submit",p_values:fields}).single()
+      : db.from("ad_requests").insert({id:body.id,user_id:user.id,business_name:merchant.data.business_name,...fields}).select("*").single());
     if (error?.code === "23505") {
       const retry = await db.from("ad_requests").select("*").eq("id", body.id).eq("user_id", user.id).maybeSingle();
       if (!retry.error && retry.data) return Response.json({ success: true, request: retry.data }, { headers: noStore });
@@ -82,15 +83,16 @@ export async function PATCH(request: Request) {
     if (lookupError) throw lookupError;
     if (!ad) return fail("Advertisement request not found.", 404);
 
-    function savedReview(row: { preview_url: string | null; merchant_approval_status: string | null; merchant_feedback: string | null }) {
+    async function savedReview(row: { preview_url: string | null; merchant_approval_status: string | null; merchant_feedback: string | null }) {
       if (row.preview_url !== body.preview_path || row.merchant_approval_status !== body.decision) return null;
       if (body.decision === "Changes Requested" && row.merchant_feedback !== feedback) {
         return fail("A different revision request has already been saved for this proof. Refresh the timeline to view it.", 409);
       }
-      return Response.json({ success: true, request: row }, { headers: noStore });
+      const recorded = await notifyReview(db,ad.id,body.preview_path,body.decision==="Approved");
+      return Response.json({success:true,request:row,...(!recorded?{notificationRecorded:false}:{})},{headers:noStore});
     }
 
-    const saved = savedReview(ad);
+    const saved = await savedReview(ad);
     if (saved) return saved;
     if (!canReviewAd(ad, body.preview_path)) {
       return fail("This proof is no longer awaiting review. Refresh the timeline to see the latest proof and status.", 409);
@@ -103,18 +105,25 @@ export async function PATCH(request: Request) {
       approved_at: null,
       merchant_feedback: feedback,
     };
-    const { data, error } = await db.from("ad_requests").update({
+    const changes = {
       ...updates,
       status: body.decision,
       merchant_approval_status: body.decision,
-    }).eq("id", ad.id).eq("user_id", user.id).eq("status", "Ready for Review")
-      .eq("preview_url", body.preview_path).is("merchant_approval_status", null).select("*").maybeSingle();
+    };
+    const {data,error} = await (process.env.PORTAL_AD_ATTRIBUTION === "true"
+      ? db.rpc("write_attributed_ad_request",{p_actor:user.id,p_ad_id:ad.id,p_action:"review",p_values:changes,
+          p_expected:{status:"Ready for Review",preview_url:body.preview_path,merchant_approval_status:null}}).maybeSingle()
+      : db.from("ad_requests").update(changes).eq("id",ad.id).eq("user_id",user.id).eq("status","Ready for Review")
+          .eq("preview_url",body.preview_path).is("merchant_approval_status",null).select("*").maybeSingle());
     if (error) throw error;
-    if (data) return Response.json({ success: true, request: data }, { headers: noStore });
+    if (data) {
+      const recorded = process.env.PORTAL_AD_ATTRIBUTION === "true" || await notifyReview(db,ad.id,body.preview_path,body.decision==="Approved");
+      return Response.json({success:true,request:data,...(!recorded?{notificationRecorded:false}:{})},{headers:noStore});
+    }
 
     const latest = await ownedAd();
     if (latest.error) throw latest.error;
-    const completed = latest.data && savedReview(latest.data);
+    const completed = latest.data && await savedReview(latest.data);
     return completed || fail("This proof changed during review. Refresh the timeline and open the latest proof.", 409);
   } catch {
     return fail("Unable to save your review. Try again.", 503);

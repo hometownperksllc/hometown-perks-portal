@@ -6,9 +6,9 @@ export class OwnerRequestError extends Error {
   }
 }
 
-export async function ownerRequest<T>(url: string, options?: { body?: unknown; signal?: AbortSignal }): Promise<T> {
+export async function ownerRequest<T>(url: string, options?: { body?: unknown; signal?: AbortSignal; signInMessage?: string }): Promise<T> {
   const { data: { session } } = await getSupabase().auth.getSession();
-  if (!session) throw new OwnerRequestError("Sign in with your Hometown Perks owner account.", 401);
+  if (!session) throw new OwnerRequestError(options?.signInMessage ?? "Sign in with your Hometown Perks owner account.", 401);
 
   const posting = options?.body !== undefined;
   const response = await fetch(url, {

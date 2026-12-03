@@ -19,7 +19,7 @@ test('Connect Plate writes reject signed-out requests before reading a body or d
 });
 test('owner management rejects merchants before reading private records',async()=>{
  for(const path of ['app/api/admin/overview/route.ts','app/api/admin/ad-requests/route.ts']){
-  const route=load(path,{'@/lib/billing/recurring':{},'@/lib/ad-storage':{},'@/lib/ad-workflow':{},'@/lib/documents/files':{},'@/lib/billing/server':{adminFor:async()=>null,database(){throw Error('must not reach db');}}});
+  const route=load(path,{'@/lib/billing/recurring':{},'@/lib/ad-storage':{},'@/lib/ad-notifications':{},'@/lib/ad-workflow':{},'@/lib/documents/files':{},'@/lib/billing/server':{adminFor:async()=>null,database(){throw Error('must not reach db');}}});
   assert.equal((await (route.GET??route.POST)(new Request('https://portal.example/api'))).status,403);
  }
 });

@@ -10,6 +10,7 @@ const merchantLinks = [
   { href: "/ad-timeline", label: "Advertising", paths: ["/ad-timeline", "/ad-request"] },
   { href: "/connect-plate", label: "Connect Plate", paths: ["/connect-plate", "/edit-connect-plate", "/analytics"] },
   { href: "/billing", label: "Billing", paths: ["/billing", "/enroll", "/success"] },
+  { href: "/notifications", label: "Notifications", paths: ["/notifications"] },
   { href: "/documents", label: "Documents", paths: ["/documents"] },
 ];
 
@@ -18,6 +19,7 @@ const ownerLinks = [
   { href: "/admin/ad-requests", label: "Advertising", paths: ["/admin/ad-requests"] },
   { href: "/admin/inquiries", label: "Inquiries", paths: ["/admin/inquiries"] },
   { href: "/admin/billing-setup", label: "Billing", paths: ["/admin/billing-setup", "/admin/sandbox"] },
+  { href: "/admin/notifications", label: "Notifications", paths: ["/admin/notifications"] },
   { href: "/admin/documents", label: "Documents", paths: ["/admin/documents"] },
 ];
 

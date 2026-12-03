@@ -57,7 +57,7 @@ export async function POST(request: Request) {
     if (!validPdf(bytes)) return Response.json({ error: 'The selected file is not a valid PDF.' }, { status: 400 });
 
     const db = database();
-    const merchant = await db.from('merchants').select('id').eq('id', merchantId).maybeSingle();
+    const merchant = await db.from('merchants').select('id,user_id').eq('id', merchantId).maybeSingle();
     if (merchant.error) throw merchant.error;
     if (!merchant.data) return Response.json({ error: 'Merchant not found.' }, { status: 404 });
 
@@ -85,7 +85,18 @@ export async function POST(request: Request) {
         throw saved.error;
       }
     }
-    return Response.json({ success: true, id }, { headers: noStore });
+    let notificationRecorded = true;
+    if (merchant.data.user_id) {
+      try {
+        const { error } = await db.from('portal_notification_records').upsert({
+          recipient_user_id: merchant.data.user_id, event_key: 'document:' + id, kind: 'document_available', document_id: id,
+        }, { onConflict: 'recipient_user_id,event_key', ignoreDuplicates: true });
+        notificationRecorded = !error;
+      } catch {
+        notificationRecorded = false;
+      }
+    }
+    return Response.json({ success: true, id, ...(!notificationRecorded ? { notificationRecorded } : {}) }, { headers: noStore });
   } catch {
     return Response.json({ error: 'Document upload could not be confirmed. Refresh the document list before retrying.' }, { status: 503 });
   }

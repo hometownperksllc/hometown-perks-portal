@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
+import AdHistory from "@/app/components/AdHistory";
 import { Suspense, useEffect, useState, type FormEvent } from "react";
 import LocalAdPreview from "@/app/components/LocalAdPreview";
 import { AdAsset } from "@/app/components/AdAsset";
@@ -325,6 +326,7 @@ function RequestDetails({
             {pending === "notes" ? "Saving note…" : "Save note"}
           </button>
         </form>
+        <AdHistory id={request.id} owner />
       </div>
     </div>
   );
